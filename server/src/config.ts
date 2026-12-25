@@ -92,7 +92,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     ...cfg,
     allowedOrigins: cfg.ALLOWED_ORIGINS.split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().replace(/\/+$/, '').toLowerCase())
       .filter(Boolean),
     sourceLangCodes: SOURCE_LANG_CODES,
     dialectIds: TARGET_DIALECT_IDS,
