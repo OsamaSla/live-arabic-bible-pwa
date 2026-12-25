@@ -36,6 +36,14 @@ jobs:
         run: npm run build -w web
         env:
           VITE_BASE: /live-arabic-bible-pwa/
+          # Web env values are inlined at build time. Configure them as repository
+          # variables (Settings → Secrets and variables → Actions → Variables).
+          # Leaving them empty produces a self-contained demo build.
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
 
       - name: Add SPA fallback (404.html)
         run: cp web/dist/index.html web/dist/404.html
