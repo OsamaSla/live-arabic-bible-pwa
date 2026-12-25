@@ -1,0 +1,654 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import WebSocket, { type RawData } from 'ws';
+import {
+  PROTOCOL_VERSION,
+  ROOM_CODE_REGEX,
+  WS_CLOSE,
+  type CreateSessionResponse,
+  type PublicConfig,
+  type SessionInfo,
+} from '@assembly/shared';
+import { createRelay, type RelayApp } from '../src/app';
+import { loadConfig, type Config } from '../src/config';
+import { silentLogger } from '../src/logger';
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+const apps: RelayApp[] = [];
+const clients: Client[] = [];
+
+afterEach(async () => {
+  for (const client of clients.splice(0)) {
+    try {
+      client.ws.terminate();
+    } catch {
+      // ignore
+    }
+  }
+  for (const app of apps.splice(0)) {
+    await app.stop().catch(() => undefined);
+  }
+});
+
+function testConfig(overrides: Record<string, string> = {}): Config {
+  return loadConfig({
+    NODE_ENV: 'test',
+    PORT: '0',
+    HOST: '127.0.0.1',
+    LOG_LEVEL: 'silent',
+    PROVIDER_MODE: 'mock',
+    ALLOWED_ORIGINS: 'http://localhost:5173',
+    SESSION_RATE_LIMIT_PER_MINUTE: '1000',
+    HOST_GRACE_SECONDS: '30',
+    ...overrides,
+  });
+}
+
+async function startRelay(
+  overrides: Record<string, string> = {},
+  tweak?: (cfg: Config) => void,
+): Promise<{ app: RelayApp; base: string; wsBase: string }> {
+  const cfg = testConfig(overrides);
+  tweak?.(cfg);
+  const app = createRelay(cfg, { logger: silentLogger });
+  apps.push(app);
+  await app.start();
+  const port = app.port();
+  return { app, base: `http://127.0.0.1:${port}`, wsBase: `ws://127.0.0.1:${port}` };
+}
+
+function rawToBuf(data: RawData): Buffer {
+  if (Array.isArray(data)) return Buffer.concat(data);
+  if (Buffer.isBuffer(data)) return data;
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
+  return Buffer.from(data as unknown as ArrayBuffer);
+}
+
+interface Waiter {
+  pred: (msg: any) => boolean;
+  resolve: (msg: any) => void;
+  timer: NodeJS.Timeout;
+  label: string;
+}
+
+class Client {
+  ws: WebSocket;
+  opened: Promise<void>;
+  messages: Array<Record<string, any>> = [];
+  binary: Buffer[] = [];
+  closed = false;
+  closeCode: number | null = null;
+  closeReason = '';
+  private waiters: Waiter[] = [];
+  private closeWaiters: Array<() => void> = [];
+
+  constructor(url: string, options?: WebSocket.ClientOptions) {
+    this.ws = new WebSocket(url, options);
+    this.ws.on('error', () => undefined); // handled via opened rejection / waiters
+    this.opened = new Promise<void>((resolve, reject) => {
+      this.ws.once('open', () => resolve());
+      this.ws.once('error', (err) => reject(err));
+    });
+    this.ws.on('message', (data, isBinary) => {
+      if (isBinary) {
+        this.binary.push(rawToBuf(data));
+        return;
+      }
+      const msg = JSON.parse(rawToBuf(data).toString('utf8')) as Record<string, any>;
+      this.messages.push(msg);
+      for (const waiter of [...this.waiters]) {
+        if (waiter.pred(msg)) {
+          clearTimeout(waiter.timer);
+          this.waiters.splice(this.waiters.indexOf(waiter), 1);
+          waiter.resolve(msg);
+        }
+      }
+    });
+    this.ws.on('close', (code, reason) => {
+      this.closed = true;
+      this.closeCode = code;
+      this.closeReason = reason.toString();
+      for (const fn of this.closeWaiters.splice(0)) fn();
+    });
+  }
+
+  waitFor<T = Record<string, any>>(
+    pred: (msg: Record<string, any>) => boolean,
+    timeoutMs = 4000,
+    label = 'message',
+  ): Promise<T> {
+    const existing = this.messages.find(pred);
+    if (existing) return Promise.resolve(existing as T);
+    return new Promise<T>((resolve, reject) => {
+      const waiter: Waiter = {
+        pred,
+        resolve: resolve as (msg: any) => void,
+        label,
+        timer: setTimeout(() => {
+          this.waiters.splice(this.waiters.indexOf(waiter), 1);
+          reject(
+            new Error(
+              `Timed out waiting for ${label}. Received: ${JSON.stringify(this.messages.map((m) => m.type))}`,
+            ),
+          );
+        }, timeoutMs),
+      };
+      this.waiters.push(waiter);
+    });
+  }
+
+  waitClose(timeoutMs = 4000): Promise<{ code: number | null; reason: string }> {
+    if (this.closed) return Promise.resolve({ code: this.closeCode, reason: this.closeReason });
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for socket close')), timeoutMs);
+      this.closeWaiters.push(() => {
+        clearTimeout(timer);
+        resolve({ code: this.closeCode, reason: this.closeReason });
+      });
+    });
+  }
+
+  binaryBytes(): number {
+    return this.binary.reduce((sum, b) => sum + b.length, 0);
+  }
+
+  waitBinary(minBytes: number, timeoutMs = 4000): Promise<Buffer> {
+    if (this.binaryBytes() >= minBytes) return Promise.resolve(Buffer.concat(this.binary));
+    return new Promise((resolve, reject) => {
+      const started = Date.now();
+      const timer = setInterval(() => {
+        if (this.binaryBytes() >= minBytes) {
+          clearInterval(timer);
+          resolve(Buffer.concat(this.binary));
+        } else if (Date.now() - started > timeoutMs) {
+          clearInterval(timer);
+          reject(new Error(`Timed out waiting for ${minBytes} audio bytes (got ${this.binaryBytes()})`));
+        }
+      }, 10);
+    });
+  }
+
+  sendJson(obj: unknown): void {
+    this.ws.send(JSON.stringify(obj));
+  }
+
+  sendPcm(pcm: Int16Array): void {
+    this.ws.send(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength), { binary: true });
+  }
+
+  async close(): Promise<void> {
+    if (!this.closed) this.ws.close();
+  }
+}
+
+function connect(url: string, options?: WebSocket.ClientOptions): Client {
+  const client = new Client(url, options);
+  clients.push(client);
+  return client;
+}
+
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: T }> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json()) as T };
+}
+
+async function createSession(base: string, overrides: Record<string, unknown> = {}): Promise<CreateSessionResponse> {
+  const res = await postJson<CreateSessionResponse>(`${base}/api/sessions`, {
+    settings: { sourceLang: 'en', dialect: 'msa' },
+    hostName: 'الأخ يوسف',
+    ...overrides,
+  });
+  expect(res.status).toBe(201);
+  return res.body;
+}
+
+const PCM_FRAME = (() => {
+  const frame = new Int16Array(640); // 40 ms @ 16 kHz
+  for (let i = 0; i < frame.length; i++) frame[i] = Math.round(4000 * Math.sin(i / 5));
+  return frame;
+})();
+/** 80 frames × 640 samples = 51200 samples = exactly 3.2 s = one mock STT phrase. */
+const FRAMES_PER_PHRASE = 80;
+
+function streamPhrase(host: Client): void {
+  for (let i = 0; i < FRAMES_PER_PHRASE; i++) host.sendPcm(PCM_FRAME);
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe('Relay HTTP API', () => {
+  it('exposes health, public config and session lifecycle endpoints', async () => {
+    const { base } = await startRelay();
+
+    const health = (await (await fetch(`${base}/healthz`)).json()) as { ok: boolean; rooms: number };
+    expect(health.ok).toBe(true);
+    expect(health.rooms).toBe(0);
+
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config).toMatchObject({
+      demoMode: true,
+      protocolVersion: PROTOCOL_VERSION,
+      providers: { stt: 'mock', mt: 'mock', tts: 'mock' },
+      audio: { inSampleRate: 16000, outSampleRate: 24000 },
+      auth: { required: false },
+    });
+
+    const created = await createSession(base);
+    expect(created.code).toMatch(ROOM_CODE_REGEX);
+    expect(created.hostToken.length).toBeGreaterThanOrEqual(32);
+    expect(created.joinPath).toBe(`/join?room=${created.code}`);
+    expect(created.expiresAt).toBeGreaterThan(created.createdAt);
+
+    const info = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(info).toMatchObject({
+      code: created.code,
+      status: 'live',
+      hostName: 'الأخ يوسف',
+      listeners: 0,
+      settings: { sourceLang: 'en', dialect: 'msa' },
+    });
+
+    const missing = await fetch(`${base}/api/sessions/ABCDEF`);
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as SessionInfo).status).toBe('not_found');
+
+    expect((await fetch(`${base}/api/sessions/abc`)).status).toBe(400);
+    expect((await fetch(`${base}/api/nope`)).status).toBe(404);
+  });
+
+  it('validates session payloads and blocks disallowed origins', async () => {
+    const { base } = await startRelay();
+
+    const badDialect = await postJson(`${base}/api/sessions`, {
+      settings: { sourceLang: 'en', dialect: 'klingon' },
+    });
+    expect(badDialect.status).toBe(400);
+    expect((badDialect.body as any).error.code).toBe('invalid_request');
+
+    const extraField = await postJson(`${base}/api/sessions`, {
+      settings: { sourceLang: 'en', dialect: 'msa' },
+      audio: 'AAAA',
+    });
+    expect(extraField.status).toBe(400);
+
+    const badJson = await fetch(`${base}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{not json',
+    });
+    expect(badJson.status).toBe(400);
+    expect(((await badJson.json()) as any).error.code).toBe('invalid_json');
+
+    const blocked = await fetch(`${base}/api/config`, { headers: { Origin: 'http://evil.example' } });
+    expect(blocked.status).toBe(403);
+    expect(((await blocked.json()) as any).error.code).toBe('origin_not_allowed');
+
+    const allowed = await fetch(`${base}/api/config`, { headers: { Origin: 'http://localhost:5173' } });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+  });
+
+  it('rate-limits session creation per client', async () => {
+    const { base } = await startRelay({ SESSION_RATE_LIMIT_PER_MINUTE: '2' });
+    const body = { settings: { sourceLang: 'en', dialect: 'msa' } };
+    expect((await postJson(`${base}/api/sessions`, body)).status).toBe(201);
+    expect((await postJson(`${base}/api/sessions`, body)).status).toBe(201);
+    const limited = await postJson<{ error: { code: string } }>(`${base}/api/sessions`, body);
+    expect(limited.status).toBe(429);
+    expect(limited.body.error.code).toBe('rate_limited');
+  });
+
+  it('requires a Firebase ID token for session creation when FIREBASE_PROJECT_ID is set', async () => {
+    const { base } = await startRelay({ FIREBASE_PROJECT_ID: 'demo-project' });
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config.auth.required).toBe(true);
+
+    const body = { settings: { sourceLang: 'he', dialect: 'msa' } };
+    const noAuth = await postJson<{ error: { code: string } }>(`${base}/api/sessions`, body);
+    expect(noAuth.status).toBe(401);
+    expect(noAuth.body.error.code).toBe('unauthorized');
+
+    const badToken = await postJson<{ error: { code: string } }>(`${base}/api/sessions`, body, {
+      Authorization: 'Bearer not-a-real-jwt',
+    });
+    expect(badToken.status).toBe(401);
+  });
+});
+
+describe('Relay realtime pipeline', () => {
+  it('fans out captions and audio, respects listener modes, and ends cleanly', async () => {
+    const { base, wsBase } = await startRelay();
+    const created = await createSession(base);
+
+    // Captions-only listener joins first.
+    const captionsOnly = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await captionsOnly.opened;
+    expect(await captionsOnly.waitFor((m) => m.type === 'hello')).toMatchObject({
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    expect(await captionsOnly.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      role: 'listener',
+      status: 'host-disconnected',
+      listeners: 1,
+      settings: { sourceLang: 'en', dialect: 'msa' },
+      audio: { sampleRate: 24000, channels: 1, encoding: 'pcm_s16le' },
+      history: [],
+      demoMode: true,
+    });
+
+    // Host connects with the secret token.
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      role: 'host',
+      status: 'live',
+      listeners: 1,
+    });
+    await host.waitFor((m) => m.type === 'listener-count' && m.listeners === 1);
+    await captionsOnly.waitFor((m) => m.type === 'status' && m.status === 'live');
+
+    // Audio + captions listener joins.
+    const audioListener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=audio_captions`);
+    await audioListener.opened;
+    await audioListener.waitFor((m) => m.type === 'room-state' && m.listeners === 2);
+    await host.waitFor((m) => m.type === 'listener-count' && m.listeners === 2);
+
+    // Stream 3.2 s of host microphone audio -> first demo phrase.
+    streamPhrase(host);
+
+    const hostCaption = await host.waitFor((m) => m.type === 'caption', 4000, 'host caption');
+    expect(hostCaption).toMatchObject({
+      type: 'caption',
+      id: 1,
+      source: 'Good evening, and welcome to our Bible study tonight.',
+      arabic: 'مساء الخير، وأهلًا بكم في درسنا للكتاب المقدس هذه الليلة.',
+      dialect: 'msa',
+      sourceLang: 'en',
+      audio: true,
+    });
+    expect(await captionsOnly.waitFor((m) => m.type === 'caption' && m.id === 1)).toMatchObject({
+      arabic: hostCaption.arabic as string,
+      audio: true,
+    });
+    expect(await audioListener.waitFor((m) => m.type === 'caption' && m.id === 1)).toMatchObject({
+      arabic: hostCaption.arabic as string,
+    });
+
+    // Audio listener receives raw PCM16 @ 24 kHz; captions-only gets none.
+    const audioBytes = await audioListener.waitBinary(200);
+    expect(audioBytes.length % 2).toBe(0);
+    expect(audioBytes.length).toBeGreaterThan(200);
+    expect(captionsOnly.binary.length).toBe(0);
+
+    // Switch the audio listener to captions-only: ack arrives and audio stops.
+    audioListener.sendJson({ type: 'set-mode', mode: 'captions_only' });
+    await audioListener.waitFor((m) => m.type === 'mode-ack' && m.mode === 'captions_only');
+    const bytesBeforeSecondPhrase = audioListener.binaryBytes();
+
+    streamPhrase(host); // phrase 2: reference to John 3:16
+    const second = await audioListener.waitFor((m) => m.type === 'caption' && m.id === 2);
+    expect(second.source).toContain('Gospel of John');
+    expect(second.arabic).toContain('إنجيل يوحنا');
+    // host receives caption 3 only after TTS for caption 2 has been fanned out.
+    streamPhrase(host);
+    await host.waitFor((m) => m.type === 'caption' && m.id === 3);
+    await captionsOnly.waitFor((m) => m.type === 'caption' && m.id === 3);
+    expect(audioListener.binaryBytes()).toBe(bytesBeforeSecondPhrase);
+
+    // Caption 3 quotes John 3:16 in Van Dyke wording.
+    const third = await audioListener.waitFor((m) => m.type === 'caption' && m.id === 3);
+    expect(third.arabic).toBe(
+      'لأنه هكذا أحب الله العالم حتى بذل ابنه الوحيد، لكي لا يهلك كل من يؤمن به، بل تكون له الحياة الأبدية.',
+    );
+
+    // End the session from the host.
+    host.sendJson({ type: 'end-session' });
+    expect(await host.waitFor((m) => m.type === 'room-ended')).toMatchObject({
+      type: 'room-ended',
+      reason: 'host-ended',
+    });
+    expect(await captionsOnly.waitFor((m) => m.type === 'room-ended')).toMatchObject({
+      reason: 'host-ended',
+    });
+    expect(await audioListener.waitFor((m) => m.type === 'room-ended')).toMatchObject({
+      reason: 'host-ended',
+    });
+    expect((await captionsOnly.waitClose()).code).toBe(WS_CLOSE.ROOM_ENDED);
+    expect((await audioListener.waitClose()).code).toBe(WS_CLOSE.ROOM_ENDED);
+    await host.waitClose();
+
+    const ended = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(ended.status).toBe('ended');
+    expect(ended.settings).toEqual({ sourceLang: 'en', dialect: 'msa' });
+
+    // Late listener gets a clear "ended" error instead of a silent failure.
+    const late = connect(`${wsBase}/ws?room=${created.code}&role=listener`);
+    await late.opened;
+    expect(await late.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'room_ended' });
+    expect((await late.waitClose()).code).toBe(WS_CLOSE.ROOM_ENDED);
+  });
+
+  it('rejects bad tokens, unknown rooms, bad roles and disallowed origins', async () => {
+    const { base, wsBase } = await startRelay();
+    const created = await createSession(base);
+
+    const badToken = connect(`${wsBase}/ws?room=${created.code}&role=host&token=wrong-token`);
+    await badToken.opened;
+    expect(await badToken.waitFor((m) => m.type === 'error')).toMatchObject({
+      code: 'host_auth_failed',
+    });
+    expect((await badToken.waitClose()).code).toBe(WS_CLOSE.HOST_AUTH_FAILED);
+
+    const unknownRoom = connect(`${wsBase}/ws?room=ZZZZZZ&role=listener`);
+    await unknownRoom.opened;
+    expect(await unknownRoom.waitFor((m) => m.type === 'error')).toMatchObject({
+      code: 'room_not_found',
+    });
+    expect((await unknownRoom.waitClose()).code).toBe(WS_CLOSE.ROOM_NOT_FOUND);
+
+    const badRole = connect(`${wsBase}/ws?room=${created.code}&role=admin`);
+    await badRole.opened;
+    expect(await badRole.waitFor((m) => m.type === 'error')).toMatchObject({
+      code: 'bad_role',
+    });
+    expect((await badRole.waitClose()).code).toBe(WS_CLOSE.BAD_REQUEST);
+
+    const badCode = connect(`${wsBase}/ws?room=abc&role=listener`);
+    await badCode.opened;
+    expect(await badCode.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'bad_room' });
+    expect((await badCode.waitClose()).code).toBe(WS_CLOSE.BAD_REQUEST);
+
+    // Wrong origin is rejected during the HTTP upgrade.
+    const forbidden = connect(`${wsBase}/ws?room=${created.code}&role=listener`, {
+      origin: 'http://evil.example',
+    });
+    await expect(forbidden.opened).rejects.toThrow();
+    expect(forbidden.closed).toBe(true);
+
+    const allowedOrigin = connect(`${wsBase}/ws?room=${created.code}&role=listener`, {
+      origin: 'http://localhost:5173',
+    });
+    await allowedOrigin.opened;
+    await allowedOrigin.waitFor((m) => m.type === 'room-state');
+  });
+
+  it('applies live settings updates and validates host commands', async () => {
+    const { base, wsBase } = await startRelay();
+    const created = await createSession(base, {
+      settings: { sourceLang: 'auto', dialect: 'msa' },
+    });
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=audio_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    host.sendJson({ type: 'update-settings', settings: { sourceLang: 'he', dialect: 'gulf' } });
+    for (const client of [host, listener]) {
+      expect(await client.waitFor((m) => m.type === 'settings')).toMatchObject({
+        settings: { sourceLang: 'he', dialect: 'gulf' },
+      });
+    }
+    const info = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(info.settings).toEqual({ sourceLang: 'he', dialect: 'gulf' });
+
+    host.sendJson({ type: 'update-settings', settings: { sourceLang: 'xx', dialect: 'msa' } });
+    expect(await host.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'bad_command' });
+
+    listener.sendJson({ type: 'set-mode', mode: 'captions_only' });
+    expect(await listener.waitFor((m) => m.type === 'mode-ack')).toMatchObject({
+      mode: 'captions_only',
+    });
+
+    // A listener cannot update settings; only the host socket is authorised.
+    listener.sendJson({ type: 'update-settings', settings: { sourceLang: 'en', dialect: 'msa' } });
+    expect(await listener.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'bad_command' });
+  });
+
+  it('stores a custom glossary, broadcasts live updates and validates terms', async () => {
+    const { base, wsBase } = await startRelay();
+    const initial = [
+      { term: 'Pastor John', arabic: 'القس يوحنا' },
+      { term: 'Berean', arabic: 'البيريّة' },
+    ];
+    const created = await createSession(base, { glossary: initial });
+
+    const info = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(info.glossary).toEqual(initial);
+
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=audio_captions`);
+    await listener.opened;
+    expect(await listener.waitFor((m) => m.type === 'room-state')).toMatchObject({ glossary: initial });
+
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({ glossary: initial });
+
+    const updated = [
+      { term: 'Pastor John', arabic: 'القس يوحنا' },
+      { term: 'Grace Fellowship', arabic: 'شركة النعمة' },
+    ];
+    host.sendJson({ type: 'update-glossary', glossary: updated });
+    for (const client of [host, listener]) {
+      expect(await client.waitFor((m) => m.type === 'glossary')).toMatchObject({ glossary: updated });
+    }
+    const afterUpdate = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(afterUpdate.glossary).toEqual(updated);
+
+    // Duplicate terms and malformed entries are rejected without changing the room.
+    const before = host.messages.length;
+    host.sendJson({
+      type: 'update-glossary',
+      glossary: [
+        { term: 'Grace', arabic: 'النعمة' },
+        { term: 'grace', arabic: 'نعمة' },
+      ],
+    });
+    expect(await host.waitFor((m) => m.type === 'error' && m.code === 'bad_command')).toBeTruthy();
+    expect(host.messages.slice(before).some((m) => m.type === 'glossary')).toBe(false);
+    host.sendJson({ type: 'update-glossary', glossary: [{ term: '   ', arabic: 'x' }] });
+    host.sendJson({ type: 'update-glossary', glossary: 'not-a-list' });
+    const afterBad = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(afterBad.glossary).toEqual(updated);
+
+    // Listeners cannot change the glossary.
+    listener.sendJson({ type: 'update-glossary', glossary: [{ term: 'X', arabic: 'س' }] });
+    expect(await listener.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'bad_command' });
+
+    // Invalid glossary payloads on session creation are rejected up front.
+    const badCreate = await postJson(`${base}/api/sessions`, {
+      settings: { sourceLang: 'en', dialect: 'msa' },
+      glossary: [{ term: '', arabic: 'فارغ' }],
+    });
+    expect(badCreate.status).toBe(400);
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+});
+
+describe('Relay host lifecycle', () => {
+  it('keeps the room alive through host reconnects and ends it after the grace period', async () => {
+    const { base, wsBase } = await startRelay({ HOST_GRACE_SECONDS: '30' }, (cfg) => {
+      cfg.HOST_GRACE_SECONDS = 0.25; // schema minimum is 5 s; keep this test fast
+    });
+    const created = await createSession(base);
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener`);
+    await listener.opened;
+    expect(await listener.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      status: 'host-disconnected',
+    });
+
+    const host1 = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host1.opened;
+    await host1.waitFor((m) => m.type === 'room-state');
+    await listener.waitFor((m) => m.type === 'status' && m.status === 'live');
+
+    // Host socket drops unexpectedly -> listeners are told and a grace timer starts.
+    await host1.close();
+    expect(await listener.waitFor((m) => m.type === 'status' && m.status === 'host-disconnected')).toMatchObject({
+      graceSeconds: 1,
+    });
+
+    // Reconnect within grace: same pipeline settings, listeners back to live.
+    const host2 = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host2.opened;
+    expect(await host2.waitFor((m) => m.type === 'room-state')).toMatchObject({ role: 'host' });
+    await listener.waitFor(
+      (m) =>
+        m.type === 'status' &&
+        m.status === 'live' &&
+        listener.messages.filter((x) => x.type === 'status' && x.status === 'live').length >= 2,
+    );
+
+    // A second host connection with the same token takes over; the old socket is closed.
+    const host3 = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host3.opened;
+    await host3.waitFor((m) => m.type === 'room-state');
+    expect(await host2.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'replaced' });
+    expect((await host2.waitClose()).code).toBe(WS_CLOSE.REPLACED);
+
+    // Host gone for good: grace expires and the room ends for everyone.
+    await host3.close();
+    await host3.waitClose();
+    expect(await listener.waitFor((m) => m.type === 'room-ended', 4000)).toMatchObject({
+      reason: 'host-timeout',
+    });
+    expect((await listener.waitClose()).code).toBe(WS_CLOSE.ROOM_ENDED);
+    const info = (await (await fetch(`${base}/api/sessions/${created.code}`)).json()) as SessionInfo;
+    expect(info.status).toBe('ended');
+  });
+
+  it('serves recent caption history to late joiners', async () => {
+    const { base, wsBase } = await startRelay();
+    const created = await createSession(base);
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    streamPhrase(host);
+    await host.waitFor((m) => m.type === 'caption' && m.id === 1);
+
+    const late = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=audio_captions`);
+    await late.opened;
+    const state = await late.waitFor((m) => m.type === 'room-state');
+    expect(state.status).toBe('live');
+    expect(state.history).toHaveLength(1);
+    expect(state.history[0]).toMatchObject({ id: 1, dialect: 'msa' });
+    expect(typeof state.history[0].arabic).toBe('string');
+  });
+});
