@@ -1,6 +1,6 @@
 # PROJECT NOTES — Live Arabic Translation PWA
 
-Last verified: 2026-12-25, commit 8d176b7 (npm run verify passed: lint, typecheck shared+server+web, 36 server + 52 web tests, tsup + Vite/PWA build; deploy config exists without local Docker/gcloud/firebase execution; remote origin added and initial push to github.com/OsamaSla/live-arabic-bible-pwa.git is main = 8d176b7)
+Last verified: 2026-12-25, commit 47cee53 (npm run verify passed: lint, typecheck shared+server+web, 36 server + 52 web tests, tsup + Vite/PWA build; GitHub Pages workflow deployed web/dist to https://OsamaSla.github.io/live-arabic-bible-pwa/ with 404.html SPA fallback; dummy root index.html removed)
 
 ## 1. What this is (product, users, live URLs, repo, external services)
 
@@ -9,7 +9,7 @@ Last verified: 2026-12-25, commit 8d176b7 (npm run verify passed: lint, typechec
 - Host controls: speaker language auto/en/de/he/fr, dialect msa/gulf/egyptian/levantine/maghrebi, QR + copy join link, live captions, mic meter, wake lock, pause/resume, end session, glossary editor.
 - Listener flow: lobby with session lookup → pick mode → tap "انضم الآن" to unlock audio → live captions/audio → switch modes → ended screen. Captions RTL; Arabic-only UI.
 - Non-goals: no conference scheduling, no recording, no transcript archive, no listener accounts, no video. Lightweight "scan QR, listen in browser" is the intended scope.
-- Status: built and demonstrated locally in mock mode (`PROVIDER_MODE=mock`); **not published** — no Firebase project or Cloud Run service exists. Remote `origin` added; initial push to `github.com/OsamaSla/live-arabic-bible-pwa.git` done (main = 8d176b7). GitHub Pages workflow (`/.github/workflows/pages.yml`) configured to build `web/dist` and publish from the `main` branch; the app will be served from `https://OsamaSla.github.io/live-arabic-bible-pwa/` once deployed. `VITE_BASE=/live-arabic-bible-pwa/` env var controls the subpath build; set it to `/` for root-domain hosting.
+- Status: built and demonstrated locally in mock mode (`PROVIDER_MODE=mock`); **not published** — no Firebase project or Cloud Run service exists. Remote `origin` added (github.com/OsamaSla/live-arabic-bible-pwa.git). GitHub Pages workflow (`/.github/workflows/pages.yml`) deployed the app to `https://OsamaSla.github.io/live-arabic-bible-pwa/` (project pages subpath; root URL 404s by design). SPA fallback: workflow step `cp web/dist/index.html web/dist/404.html` so deep routes (e.g. `/host`) render the app shell via 404.html. `VITE_BASE=/live-arabic-bible-pwa/` env var controls the subpath build; set it to `/` for root-domain hosting.
 - External services intended (none configured here): OpenAI-compatible STT/MT/TTS, Deepgram STT, ElevenLabs TTS, Firebase Auth + Firestore + Hosting, Cloud Run.
 - Local URLs used in demo: web `http://localhost:5173` (`/`, `/host`, `/join`), relay `http://localhost:8080` (`/healthz`, `/api/config`, `/api/sessions`, `/ws`).
 - Setup, exact deploy commands, provider matrix, scaling/LiveKit trade-offs live in `README.md`; do not duplicate them here.
