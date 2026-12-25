@@ -1,0 +1,1160 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  DEFAULT_SETTINGS,
+  SOURCE_LANGS,
+  TARGET_DIALECT_IDS,
+  WS_CLOSE,
+  type CaptionEvent,
+  type CreateSessionRequest,
+  type CreateSessionResponse,
+  type GlossaryEntry,
+  type PublicConfig,
+  type ServerEvent,
+  type SessionSettings,
+  type SourceLang,
+  type TargetDialect,
+} from '@assembly/shared';
+import { ApiError, createSession, fetchPublicConfig, relayWsUrl } from '../lib/api';
+import { AppError, describeError } from '../lib/errors';
+import { env } from '../env';
+import {
+  describeAuthError,
+  loadFirebase,
+  type FirebaseBundle,
+  type WebUser,
+} from '../lib/firebase';
+import { MicCapture } from '../lib/audio/capture';
+import { dbToLevel } from '../lib/audio/pcm';
+import { joinUrlFor } from '../lib/room';
+import { readStored, writeStored, toArabicDigits } from '../lib/format';
+import { cleanGlossary, glossaryEquals, parseStoredGlossary, serializeGlossary } from '../lib/glossary';
+import { useRelay } from '../hooks/useRelay';
+import { useWakeLock } from '../hooks/useWakeLock';
+import type { ReconnectingSocket, RelayConnState, RelayStateInfo } from '../lib/socket';
+import { Banner } from '../components/Banner';
+import { CaptionsFeed } from '../components/CaptionsFeed';
+import { GlossaryEditor } from '../components/GlossaryEditor';
+import {
+  DialectChips,
+  DialectSelect,
+  SourceLangChips,
+  SourceLangSelect,
+} from '../components/Pickers';
+import { QrPanel } from '../components/QrPanel';
+import {
+  IconBook,
+  IconCaptions,
+  IconCheck,
+  IconCopy,
+  IconHeadphones,
+  IconLink,
+  IconMic,
+  IconMicOff,
+  IconPause,
+  IconPlay,
+  IconQr,
+  IconRefresh,
+  IconShare,
+  IconShield,
+  IconStop,
+  IconUsers,
+  IconX,
+  LogoMark,
+} from '../components/icons';
+
+type Phase = 'setup' | 'starting' | 'studio' | 'ended';
+
+type EndReason =
+  | 'host-ended'
+  | 'host-timeout'
+  | 'expired'
+  | 'server-shutdown'
+  | 'replaced'
+  | 'server-lost';
+
+interface SessionHandle extends CreateSessionResponse {
+  joinUrl: string;
+  /** True once the Firestore metadata document was created successfully. */
+  docMirrored: boolean;
+}
+
+interface EndedInfo {
+  code: string;
+  joinUrl: string;
+  reason: EndReason;
+}
+
+const LS_NAME = 'lat.host.name';
+const LS_LANG = 'lat.host.sourceLang';
+const LS_DIALECT = 'lat.host.dialect';
+const LS_FONT = 'lat.fontSize';
+const LS_GLOSSARY = 'lat.host.glossary';
+
+const DEFAULT_FONT = 24;
+const MIN_FONT = 16;
+const MAX_FONT = 40;
+
+function endReasonText(reason: EndReason): string {
+  switch (reason) {
+    case 'host-ended':
+      return 'أنهيت الجلسة. شكرًا لخدمتك — نراكم في جلسة قادمة.';
+    case 'host-timeout':
+      return 'انتهت الجلسة لأن اتصال المحاضر انقطع مدة أطول من المهلة المسموحة.';
+    case 'expired':
+      return 'انتهت المدة القصوى المحددة للجلسة.';
+    case 'server-shutdown':
+      return 'أُعيد تشغيل خادم البث فانتهت الجلسة.';
+    case 'replaced':
+      return 'فُتحت هذه الجلسة من جهاز محاضر آخر، فأُوقفت هذه النسخة.';
+    case 'server-lost':
+    default:
+      return 'انقطع الاتصال بخادم البث ولم يعد بالإمكان متابعة الجلسة.';
+  }
+}
+
+function clampFont(value: number): number {
+  return Math.max(MIN_FONT, Math.min(MAX_FONT, Math.round(value)));
+}
+
+function initialSourceLang(): SourceLang {
+  const stored = readStored(LS_LANG);
+  return stored && SOURCE_LANGS.some((l) => l.code === stored)
+    ? (stored as SourceLang)
+    : DEFAULT_SETTINGS.sourceLang;
+}
+
+function initialDialect(): TargetDialect {
+  const stored = readStored(LS_DIALECT);
+  return stored && (TARGET_DIALECT_IDS as readonly string[]).includes(stored)
+    ? (stored as TargetDialect)
+    : DEFAULT_SETTINGS.dialect;
+}
+
+function initialFont(): number {
+  const stored = Number(readStored(LS_FONT));
+  return Number.isFinite(stored) && stored > 0 ? clampFont(stored) : DEFAULT_FONT;
+}
+
+function HostTopBar() {
+  return (
+    <header className="topbar container-narrow">
+      <Link to="/" className="brand brand-sm" aria-label="ترجمة مباشرة — الصفحة الرئيسية">
+        <LogoMark size={36} />
+        <span className="brand-text">
+          <span className="brand-name">ترجمة مباشرة</span>
+          <span className="brand-sub">للمحاضر</span>
+        </span>
+      </Link>
+      <Link to="/join" className="btn btn-ghost btn-sm">
+        <IconHeadphones size={16} />
+        <span>للمستمعين</span>
+      </Link>
+    </header>
+  );
+}
+
+/**
+ * /host — speaker studio.
+ * Setup (language, dialect, optional sign-in) -> live studio (room code, QR,
+ * captions, mic meter, pause, live language/dialect changes, end session).
+ */
+export default function HostPage() {
+  const [cfg, setCfg] = useState<PublicConfig | null>(null);
+  const [cfgError, setCfgError] = useState<string | null>(null);
+
+  const [phase, setPhase] = useState<Phase>('setup');
+  const phaseRef = useRef<Phase>('setup');
+  const updatePhase = useCallback((next: Phase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
+  const [firebase, setFirebase] = useState<FirebaseBundle | null>(null);
+  const firebaseRef = useRef<FirebaseBundle | null>(null);
+  const [user, setUser] = useState<WebUser | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const [hostName, setHostName] = useState(() => readStored(LS_NAME) ?? '');
+  const [sourceLang, setSourceLang] = useState<SourceLang>(initialSourceLang);
+  const [dialect, setDialect] = useState<TargetDialect>(initialDialect);
+  const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
+    parseStoredGlossary(readStored(LS_GLOSSARY)),
+  );
+  const [appliedGlossary, setAppliedGlossary] = useState<GlossaryEntry[]>([]);
+  const [startError, setStartError] = useState<string | null>(null);
+
+  const [session, setSession] = useState<SessionHandle | null>(null);
+  const sessionRef = useRef<SessionHandle | null>(null);
+  const [settings, setSettings] = useState<SessionSettings>({ ...DEFAULT_SETTINGS });
+  const [captions, setCaptions] = useState<CaptionEvent[]>([]);
+  const [listeners, setListeners] = useState(0);
+  const [demoMode, setDemoMode] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [copied, setCopied] = useState<'link' | 'code' | null>(null);
+  const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
+  const [level, setLevel] = useState(0);
+  const [fontSize, setFontSize] = useState(initialFont);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [ending, setEnding] = useState(false);
+  const endingRef = useRef(false);
+  const [endedInfo, setEndedInfo] = useState<EndedInfo | null>(null);
+
+  const captureRef = useRef<MicCapture | null>(null);
+  const relaySocketRef = useRef<ReconnectingSocket | null>(null);
+  const wake = useWakeLock(phase === 'studio');
+
+  // Host glossary edits are kept on this device until a session starts (or is
+  // applied live), so recurring names do not need retyping each week.
+  const updateGlossaryDraft = useCallback((next: GlossaryEntry[]) => {
+    const cleaned = cleanGlossary(next);
+    setGlossary(cleaned);
+    writeStored(LS_GLOSSARY, serializeGlossary(cleaned));
+  }, []);
+
+  /** Server-confirmed glossary (room-state / glossary broadcast) wins. */
+  const syncGlossaryFromServer = useCallback((next: GlossaryEntry[]) => {
+    const cleaned = cleanGlossary(next);
+    setGlossary(cleaned);
+    setAppliedGlossary(cleaned);
+    writeStored(LS_GLOSSARY, serializeGlossary(cleaned));
+  }, []);
+
+  // ------------------------------------------------------------- lifecycle
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchPublicConfig(controller.signal)
+      .then((c) => {
+        setCfg(c);
+        setDemoMode(c.demoMode);
+        setCfgError(null);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setCfgError(describeError(err));
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!env.firebase) return;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    loadFirebase()
+      .then((fb) => {
+        if (!active || !fb) return;
+        setFirebase(fb);
+        firebaseRef.current = fb;
+        setUser(fb.currentUser());
+        unsubscribe = fb.onChange((next) => {
+          if (active) setUser(next);
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, []);
+
+  // Stop the microphone if the page unmounts mid-session.
+  useEffect(
+    () => () => {
+      const capture = captureRef.current;
+      captureRef.current = null;
+      if (capture) void capture.stop();
+    },
+    [],
+  );
+
+  // -------------------------------------------------------------- firebase
+
+  async function handleGoogleSignIn(): Promise<void> {
+    if (!firebase || authBusy) return;
+    setAuthBusy(true);
+    setAuthNotice(null);
+    try {
+      await firebase.signInGoogle(); // resolves null when it falls back to a redirect
+    } catch (err) {
+      setAuthNotice(describeAuthError(err) ?? 'تعذّر إكمال تسجيل الدخول. حاول مرة أخرى.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleGuestSignIn(): Promise<void> {
+    if (!firebase || authBusy) return;
+    setAuthBusy(true);
+    setAuthNotice(null);
+    try {
+      await firebase.signInGuest();
+    } catch (err) {
+      setAuthNotice(describeAuthError(err) ?? 'تعذّر إكمال الدخول كضيف. حاول مرة أخرى.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleSignOut(): Promise<void> {
+    if (!firebase) return;
+    try {
+      await firebase.signOut();
+    } catch {
+      // ignore
+    }
+  }
+
+  // ---------------------------------------------------------- relay wiring
+
+  const relayUrl = useMemo(
+    () => (session ? relayWsUrl({ room: session.code, role: 'host', token: session.hostToken }) : null),
+    [session],
+  );
+
+  const finishSession = useCallback(
+    (reason: EndReason) => {
+      if (phaseRef.current === 'ended') return;
+      const active = sessionRef.current;
+      const capture = captureRef.current;
+      captureRef.current = null;
+      if (capture) void capture.stop();
+      if (active && active.docMirrored && firebaseRef.current) {
+        void firebaseRef.current.markSessionEnded(active.code);
+      }
+      sessionRef.current = null;
+      updatePhase('ended');
+      setEndedInfo(active ? { code: active.code, joinUrl: active.joinUrl, reason } : null);
+      setSession(null);
+      setEnding(false);
+      endingRef.current = false;
+      setNotice(null);
+      setPaused(false);
+      pausedRef.current = false;
+      setLevel(0);
+      setShowQr(false);
+      setAppliedGlossary([]);
+    },
+    [updatePhase],
+  );
+
+  function handleSocketState(state: RelayConnState, info: RelayStateInfo | undefined, socket: ReconnectingSocket): void {
+    relaySocketRef.current = socket;
+    if (phaseRef.current !== 'studio') return;
+    if (state === 'open') {
+      // Resume streaming microphone audio unless the host paused intentionally.
+      captureRef.current?.setPaused(pausedRef.current);
+      if (endingRef.current) finishSession('host-ended');
+    } else if (state === 'connecting' || state === 'reconnecting') {
+      captureRef.current?.setPaused(true);
+    } else if (state === 'fatal') {
+      const code = info?.closeCode ?? 0;
+      if (code === WS_CLOSE.REPLACED) finishSession('replaced');
+      else if (code === WS_CLOSE.ROOM_ENDED) finishSession('host-ended');
+      else finishSession('server-lost');
+    } else if (state === 'closed') {
+      finishSession(endingRef.current ? 'host-ended' : 'server-lost');
+    }
+  }
+
+  function handleServerEvent(ev: ServerEvent): void {
+    if (phaseRef.current !== 'studio') return;
+    switch (ev.type) {
+      case 'room-state':
+        setSettings(ev.settings);
+        setCaptions(ev.history);
+        setListeners(ev.listeners);
+        setDemoMode(ev.demoMode);
+        syncGlossaryFromServer(ev.glossary ?? []);
+        break;
+      case 'caption':
+        setCaptions((prev) => {
+          if (prev.some((c) => c.id === ev.id)) return prev;
+          const next = [...prev, ev];
+          return next.length > 80 ? next.slice(next.length - 80) : next;
+        });
+        break;
+      case 'settings':
+        setSettings(ev.settings);
+        break;
+      case 'glossary':
+        syncGlossaryFromServer(ev.glossary);
+        if (notice?.includes('القاموس')) setNotice(null);
+        break;
+      case 'listener-count':
+        setListeners(ev.listeners);
+        break;
+      case 'room-ended':
+        finishSession(ev.reason);
+        break;
+      case 'error':
+        if (ev.code === 'replaced') {
+          finishSession('replaced');
+        } else if (ev.code === 'pipeline_unavailable') {
+          setNotice('تعذّر تشغيل خط الترجمة على الخادم. تحقّق من إعدادات مزوّدات الخدمة ثم أعد إنشاء الجلسة.');
+        } else if (ev.code === 'mt_error') {
+          setNotice('تعذّرت ترجمة أحد المقاطع. إن تكرّر ذلك فتحقّق من إعدادات مزوّد الترجمة على الخادم.');
+        } else if (ev.code === 'tts_error') {
+          setNotice('تعذّر توليد الصوت لأحد المقاطع، لكن الترجمة النصية ما زالت تصل للمستمعين.');
+        } else if (ev.code === 'stt_error') {
+          setNotice('تعذّر تفريغ أحد المقاطع الصوتية. تحدّث بوضوح وقرب الهاتف.');
+        } else if (ev.code === 'rate_limited') {
+          setNotice('أُرسلت بيانات كثيرة خلال وقت قصير؛ خفّف الضجيج حول الميكروفون.');
+        } else {
+          setNotice('حدث خطأ أثناء الجلسة. الجلسة ما زالت مستمرة إن أمكن.');
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  const relay = useRelay({
+    enabled: phase === 'studio' && session !== null,
+    url: relayUrl,
+    onEvent: (ev, socket) => {
+      relaySocketRef.current = socket;
+      handleServerEvent(ev);
+    },
+    onState: handleSocketState,
+  });
+
+  useEffect(() => {
+    relaySocketRef.current = relay.socket;
+  }, [relay.socket]);
+
+  // ---------------------------------------------------------------- actions
+
+  async function handleStart(): Promise<void> {
+    if (phaseRef.current === 'starting') return;
+    setStartError(null);
+    setAuthNotice(null);
+
+    if (cfg?.auth.required && !firebase) {
+      setStartError(
+        env.firebaseIssue ??
+          'يتطلب هذا الخادم تسجيل دخول المحاضر لإنشاء جلسة، لكن إعدادات Firebase غير متاحة في نسخة التطبيق.',
+      );
+      return;
+    }
+
+    updatePhase('starting');
+    endingRef.current = false;
+    setEnding(false);
+    setNotice(null);
+
+    // 1) Microphone first, while still inside the tap's user activation (audio unlock).
+    const capture = new MicCapture({
+      onFrame: (pcm) => {
+        relaySocketRef.current?.sendBinary(pcm);
+      },
+      onLevel: (db) => {
+        setLevel(dbToLevel(db));
+      },
+    });
+    try {
+      await capture.start();
+    } catch (err) {
+      setStartError(describeError(err));
+      updatePhase('setup');
+      return;
+    }
+    capture.setPaused(true); // silent until the host socket is open
+
+    // 2) Identity token when the relay requires auth (or the host chose to sign in).
+    let idToken: string | null = null;
+    let actingUser: WebUser | null = firebase?.currentUser() ?? user;
+    try {
+      if (cfg?.auth.required) {
+        const fb = await loadFirebase();
+        if (!fb) {
+          throw new AppError('يتطلب الخادم تسجيل الدخول، لكن إعدادات Firebase غير مكتملة في التطبيق.');
+        }
+        let signedIn = fb.currentUser();
+        if (!signedIn) signedIn = await fb.signInGuest();
+        actingUser = signedIn;
+        setUser(signedIn);
+        idToken = await fb.idToken();
+        if (!idToken) throw new AppError('تعذّر الحصول على رمز الدخول. أعد المحاولة.');
+      } else if (firebase && actingUser) {
+        idToken = await firebase.idToken();
+      }
+    } catch (err) {
+      void capture.stop();
+      if (err instanceof AppError) setStartError(err.message);
+      else setStartError(describeAuthError(err) ?? 'تعذّر التحقق من حسابك. حاول مرة أخرى.');
+      updatePhase('setup');
+      return;
+    }
+
+    // 3) Reserve the room on the relay.
+    const nextSettings: SessionSettings = { sourceLang, dialect };
+    const nextGlossary = cleanGlossary(glossary);
+    const payload: CreateSessionRequest = {
+      settings: nextSettings,
+      hostName: hostName.trim() || undefined,
+      ...(nextGlossary.length > 0 ? { glossary: nextGlossary } : {}),
+    };
+    let created: CreateSessionResponse | null = null;
+    try {
+      created = await createSession(payload, idToken);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && firebase) {
+        const fresh = await firebase.idToken().catch(() => null);
+        if (fresh && fresh !== idToken) {
+          try {
+            created = await createSession(payload, fresh);
+          } catch (retryErr) {
+            setStartError(describeError(retryErr));
+          }
+        } else {
+          setStartError(describeError(err));
+        }
+      } else {
+        setStartError(describeError(err));
+      }
+    }
+    if (!created) {
+      void capture.stop();
+      updatePhase('setup');
+      return;
+    }
+
+    writeStored(LS_NAME, hostName.trim());
+    writeStored(LS_LANG, nextSettings.sourceLang);
+    writeStored(LS_DIALECT, nextSettings.dialect);
+    writeStored(LS_GLOSSARY, serializeGlossary(nextGlossary));
+
+    const handle: SessionHandle = { ...created, joinUrl: joinUrlFor(created.code), docMirrored: false };
+    captureRef.current = capture;
+    sessionRef.current = handle;
+    setSession(handle);
+    setSettings(nextSettings);
+    setAppliedGlossary(nextGlossary);
+    setCaptions([]);
+    setListeners(0);
+    setDemoMode(cfg?.demoMode ?? demoMode);
+    setPaused(false);
+    pausedRef.current = false;
+    setLevel(0);
+    setShowQr(false);
+    setCopied(null);
+    setNotice(null);
+    setEnding(false);
+    endingRef.current = false;
+    updatePhase('studio');
+
+    // 4) Mirror metadata to Firestore (best effort; never blocks the session).
+    const fb = firebaseRef.current;
+    if (fb && actingUser) {
+      const uid = actingUser.uid;
+      void fb
+        .saveSession(created.code, uid, hostName.trim() || null, nextSettings, created.expiresAt)
+        .then((ok) => {
+          handle.docMirrored = ok;
+        });
+    }
+  }
+
+  function applySettings(next: SessionSettings): void {
+    setSettings(next);
+    const sent = relaySocketRef.current?.sendJson({ type: 'update-settings', settings: next }) ?? false;
+    if (!sent) setNotice('سيتعذّر تطبيق التغيير الآن لأن الاتصال غير مستقر؛ ستُعتمد إعدادات الجلسة الحالية.');
+    const active = sessionRef.current;
+    if (sent && active && active.docMirrored && firebaseRef.current) {
+      void firebaseRef.current.updateSessionSettings(active.code, next);
+    }
+  }
+
+  function applyGlossary(): void {
+    const next = cleanGlossary(glossary);
+    updateGlossaryDraft(next);
+    const sent = relaySocketRef.current?.sendJson({ type: 'update-glossary', glossary: next }) ?? false;
+    if (!sent) {
+      setNotice('تعذّر إرسال القاموس الآن لأن الاتصال غير مستقر. أعد المحاولة بعد عودة الاتصال.');
+    }
+  }
+
+  function togglePause(): void {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setPaused(next);
+    // While offline the capture stays paused; it resumes when the socket reopens.
+    captureRef.current?.setPaused(next || relay.state !== 'open');
+    if (next) setLevel(0);
+  }
+
+  function handleEndSession(): void {
+    if (endingRef.current) return;
+    endingRef.current = true;
+    setEnding(true);
+    const sent = relaySocketRef.current?.sendJson({ type: 'end-session' }) ?? false;
+    if (!sent) {
+      finishSession('host-ended');
+      return;
+    }
+    // Safety net if the confirmation never arrives.
+    window.setTimeout(() => {
+      if (phaseRef.current === 'studio' && endingRef.current) finishSession('host-ended');
+    }, 3000);
+  }
+
+  function startAnother(): void {
+    setEndedInfo(null);
+    setSession(null);
+    sessionRef.current = null;
+    setCaptions([]);
+    setListeners(0);
+    setAppliedGlossary([]);
+    setNotice(null);
+    setStartError(null);
+    setAuthNotice(null);
+    updatePhase('setup');
+  }
+
+  async function copyText(text: string, which: 'link' | 'code'): Promise<void> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand('copy');
+        document.body.removeChild(area);
+      }
+      setCopied(which);
+      window.setTimeout(() => {
+        setCopied((current) => (current === which ? null : current));
+      }, 1800);
+    } catch {
+      setNotice('تعذّر النسخ التلقائي. انسخ النص يدويًا.');
+    }
+  }
+
+  async function shareLink(): Promise<void> {
+    const active = sessionRef.current;
+    if (!active) return;
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'انضم إلى جلسة ترجمة مباشرة',
+          text: `رمز الجلسة: ${active.code}`,
+          url: active.joinUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+      }
+    }
+    await copyText(active.joinUrl, 'link');
+  }
+
+  function changeFont(delta: number): void {
+    setFontSize((prev) => {
+      const next = clampFont(prev + delta);
+      writeStored(LS_FONT, String(next));
+      return next;
+    });
+  }
+
+  // ---------------------------------------------------------------- renders
+
+  if (phase === 'setup' || phase === 'starting') {
+    const starting = phase === 'starting';
+    const authRequiredButMissing = !!cfg?.auth.required && !firebase;
+    const showAuthBox = env.firebase !== null;
+    return (
+      <div className="page page-host">
+        <HostTopBar />
+        <main className="container-narrow stack-lg">
+          <header className="page-head">
+            <span className="eyebrow">
+              <IconMic size={15} />
+              للمحاضر
+            </span>
+            <h1>ابدأ جلسة ترجمة</h1>
+            <p className="page-lead">
+              اختر لغة المتحدث واللهجة العربية، ثم اسمح للميكروفون. يظهر رمز QR للمستمعين فور بدء الجلسة.
+            </p>
+          </header>
+
+          {cfgError ? (
+            <Banner
+              tone="error"
+              title="تعذّر الاتصال بخادم البث"
+              detail={`${cfgError} شغّل الخادم المحلي (npm run dev) أو تحقّق من VITE_API_URL.`}
+            />
+          ) : null}
+
+          {env.firebaseIssue ? (
+            <Banner tone="warn" title="إعدادات Firebase غير مكتملة" detail={env.firebaseIssue} />
+          ) : null}
+
+          {authRequiredButMissing ? (
+            <Banner
+              tone="error"
+              title="الخادم يتطلب تسجيل الدخول"
+              detail="يتطلب هذا الخادم تسجيل دخول المحاضر لإنشاء جلسة، لكن إعدادات Firebase غير موجودة في نسخة التطبيق. أضف متغيّرات VITE_FIREBASE_* ثم أعد البناء."
+            />
+          ) : null}
+
+          <section className="card stack-md" aria-labelledby="host-setup-title">
+            <h2 id="host-setup-title" className="card-title">
+              <IconMic size={18} />
+              بيانات الجلسة
+            </h2>
+
+            <div className="field">
+              <label className="field-label" htmlFor="host-name">
+                اسم المحاضر <span className="field-optional">(اختياري)</span>
+              </label>
+              <input
+                id="host-name"
+                className="input"
+                type="text"
+                maxLength={40}
+                placeholder="مثال: الأخ يوسف"
+                autoComplete="name"
+                value={hostName}
+                disabled={starting}
+                onChange={(e) => setHostName(e.target.value)}
+              />
+            </div>
+
+            <div className="field">
+              <span className="field-label">لغة المتحدث</span>
+              <SourceLangChips value={sourceLang} onChange={setSourceLang} disabled={starting} />
+              <p className="field-hint">
+                مع «اكتشاف تلقائي» يتعرّف النظام على لغة كل جملة: الإنجليزية، الألمانية، العبرية أو الفرنسية.
+              </p>
+            </div>
+
+            <div className="field">
+              <span className="field-label">اللهجة العربية للترجمة</span>
+              <DialectChips value={dialect} onChange={setDialect} disabled={starting} />
+              <p className="field-hint field-hint-icon">
+                <IconBook size={15} />
+                <span>
+                  عند اقتباس آيات الكتاب المقدس تُقدَّم صياغة ترجمة فان دايك على أسلوب اللهجة، وبقية الكلام
+                  يُترجم بأسلوب اللهجة المختارة. الفصحى هي الافتراضي الأوضح للجميع.
+                </span>
+              </p>
+            </div>
+
+            {showAuthBox ? (
+              <div className="auth-box">
+                <div className="auth-row">
+                  <span className="auth-who">
+                    <span className={`auth-dot${user ? ' is-on' : ''}`} />
+                    {user
+                      ? `مسجّل الدخول: ${user.displayName ?? (user.isAnonymous ? 'ضيف' : (user.email ?? 'مستخدم'))}`
+                      : 'لم تسجّل الدخول بعد'}
+                  </span>
+                  {user && !user.isAnonymous ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={starting}
+                      onClick={() => void handleSignOut()}
+                    >
+                      خروج
+                    </button>
+                  ) : null}
+                </div>
+                {(!user || user.isAnonymous) && (
+                  <div className="auth-actions">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={authBusy || starting}
+                      onClick={() => void handleGoogleSignIn()}
+                    >
+                      {user?.isAnonymous ? 'ربط الحساب عبر Google' : 'المتابعة عبر Google'}
+                    </button>
+                    {!user ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={authBusy || starting}
+                        onClick={() => void handleGuestSignIn()}
+                      >
+                        متابعة كضيف
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+                <p className="field-hint">
+                  {cfg?.auth.required
+                    ? 'هذا الخادم يتطلب تسجيل الدخول لإنشاء جلسة. إن بدأت دون اختيار فسيتم الدخول تلقائيًا كضيف.'
+                    : 'تسجيل الدخول اختياري: يربط ملكية الجلسة بحسابك في Firebase (بيانات وصفية فقط، دون صوت أو نصوص).'}
+                </p>
+                {authNotice ? (
+                  <p className="field-error" role="alert">
+                    {authNotice}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {startError ? <Banner tone="error" title="تعذّر بدء الجلسة" detail={startError} /> : null}
+
+            <button
+              type="button"
+              className="btn btn-primary btn-lg btn-block"
+              onClick={() => void handleStart()}
+              disabled={starting || authRequiredButMissing}
+            >
+              {starting ? (
+                <>
+                  <span className="spinner" aria-hidden="true" />
+                  جارٍ تجهيز الجلسة…
+                </>
+              ) : (
+                <>
+                  <IconMic size={20} />
+                  ابدأ الجلسة الآن
+                </>
+              )}
+            </button>
+            <p className="field-hint center">
+              سيُطلب منك السماح باستخدام الميكروفون. الصوت يُبَثّ للمستمعين مباشرة ولا يُسجَّل.
+            </p>
+          </section>
+
+          <section className="card stack-md" aria-labelledby="host-glossary-title">
+            <h2 id="host-glossary-title" className="card-title">
+              <IconBook size={18} />
+              قاموس المصطلحات والأسماء
+              <span className="field-optional">(اختياري)</span>
+            </h2>
+            <p className="field-hint">
+              أضف الأسماء أو المصطلحات المتكررة — مثل اسم المحاضر أو الخدمة أو مصطلح يتكرر في التعليم — مع ترجمتها
+              العربية المفضّلة، وسيحافظ المترجم عليها طوال الجلسة. يمكنك تعديل القائمة لاحقًا أثناء البث، وتُحفظ على
+              هذا الجهاز فقط.
+            </p>
+            <GlossaryEditor entries={glossary} onChange={updateGlossaryDraft} disabled={starting} />
+          </section>
+
+          <div className="info-strip">
+            <Link to="/join" className="link-inline">
+              <IconHeadphones size={16} />
+              هل أنت مستمع؟ انضم برمز الجلسة
+            </Link>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (phase === 'ended') {
+    const info = endedInfo;
+    const warn = info?.reason === 'replaced' || info?.reason === 'server-lost';
+    return (
+      <div className="page page-host">
+        <HostTopBar />
+        <main className="container-narrow stack-lg">
+          <section className="card ended-card stack-md">
+            <div className={`ended-icon${warn ? ' is-warn' : ''}`}>
+              <IconStop size={26} />
+            </div>
+            <h1>انتهت الجلسة</h1>
+            {info ? <p className="ended-reason">{endReasonText(info.reason)}</p> : null}
+            {info ? (
+              <p className="ended-meta">
+                رمز الجلسة: <strong dir="ltr">{info.code}</strong>
+              </p>
+            ) : null}
+            <p className="field-hint">
+              لم يعد المستمعون يستقبلون الترجمة. يمكنك بدء جلسة جديدة برمز جديد فورًا.
+            </p>
+            <div className="ended-actions">
+              <button type="button" className="btn btn-primary btn-lg" onClick={startAnother}>
+                <IconRefresh size={18} />
+                بدء جلسة جديدة
+              </button>
+              <Link to="/" className="btn btn-ghost btn-lg">
+                العودة للرئيسية
+              </Link>
+            </div>
+          </section>
+        </main>
+      </div>
+    );
+  }
+
+  // ---- studio ----
+  const activeSession = session;
+  if (!activeSession) return null;
+
+  const online = relay.state === 'open';
+  const glossaryDirty = !glossaryEquals(glossary, appliedGlossary);
+  const statusClass = online ? 'is-live' : relay.state === 'reconnecting' || relay.state === 'connecting' ? 'is-warn' : 'is-off';
+  const statusLabel = online
+    ? 'مباشر'
+    : relay.state === 'connecting'
+      ? 'جارٍ الاتصال…'
+      : relay.state === 'reconnecting'
+        ? 'إعادة الاتصال…'
+        : 'غير متصل';
+  const meterLabel = paused
+    ? 'الميكروفون متوقف مؤقتًا'
+    : !online
+      ? 'بانتظار الاتصال…'
+      : level > 0.58
+        ? 'الصوت مرتفع'
+        : level > 0.14
+          ? 'الصوت واضح'
+          : 'تحدّث الآن…';
+
+  return (
+    <div className="page page-host page-studio">
+      <header className="studio-top">
+        <div className="studio-top-row container-narrow">
+          <Link to="/" className="brand brand-sm" aria-label="ترجمة مباشرة — الصفحة الرئيسية">
+            <LogoMark size={34} />
+          </Link>
+          <div className="studio-title">
+            <span className="studio-title-label">رمز الجلسة</span>
+            <button
+              type="button"
+              className="room-code"
+              onClick={() => void copyText(activeSession.code, 'code')}
+              aria-label={`رمز الجلسة ${activeSession.code}. اضغط للنسخ`}
+              title="انسخ رمز الجلسة"
+            >
+              <span dir="ltr">{activeSession.code}</span>
+              {copied === 'code' ? <IconCheck size={16} /> : <IconCopy size={16} />}
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm${showQr ? ' is-pressed' : ''}`}
+            onClick={() => setShowQr((v) => !v)}
+            aria-expanded={showQr}
+          >
+            <IconQr size={16} />
+            <span>دعوة المستمعين</span>
+          </button>
+        </div>
+        <div className="studio-badges container-narrow">
+          <span className={`status-pill ${statusClass}`}>
+            <span className="status-dot" />
+            {statusLabel}
+          </span>
+          <span className="pill">
+            <IconUsers size={14} />
+            المستمعون: {toArabicDigits(listeners)}
+          </span>
+          {demoMode ? (
+            <span className="pill pill-amber" title="لم تُضبط مفاتيح مزوّدات حقيقية على الخادم">
+              وضع تجريبي
+            </span>
+          ) : null}
+          {wake.supported ? (
+            <span className={`pill${wake.active ? ' pill-teal' : ''}`}>
+              <IconShield size={14} />
+              {wake.active ? 'الشاشة تبقى مضاءة' : 'إبقاء الشاشة غير مفعّل'}
+            </span>
+          ) : null}
+        </div>
+      </header>
+
+      <main className="studio-main container-narrow">
+        {relay.state === 'reconnecting' ? (
+          <Banner
+            tone="warn"
+            spinner
+            title="انقطع الاتصال بالخادم — جارٍ إعادة المحاولة"
+            detail={
+              relay.info?.retryInMs
+                ? `المحاولة القادمة خلال ${toArabicDigits(Math.max(1, Math.round(relay.info.retryInMs / 1000)))} ثانية تقريبًا. الصوت متوقف مؤقتًا حتى يعود الاتصال.`
+                : 'الصوت متوقف مؤقتًا حتى يعود الاتصال.'
+            }
+          />
+        ) : null}
+        {relay.state === 'connecting' ? (
+          <Banner tone="info" spinner title="جارٍ الاتصال بغرفة البث…" />
+        ) : null}
+        {notice ? (
+          <Banner tone="warn" title="تنبيه" detail={notice}>
+            <button type="button" className="banner-action" onClick={() => setNotice(null)}>
+              إخفاء
+            </button>
+          </Banner>
+        ) : null}
+
+        {showQr ? (
+          <section className="card invite-card">
+            <div className="invite-head">
+              <h2 className="card-title">
+                <IconQr size={18} />
+                دعوة المستمعين
+              </h2>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="إغلاق لوحة الدعوة"
+                onClick={() => setShowQr(false)}
+              >
+                <IconX size={18} />
+              </button>
+            </div>
+            <QrPanel url={activeSession.joinUrl} code={activeSession.code} />
+            <div className="invite-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void copyText(activeSession.joinUrl, 'link')}
+              >
+                {copied === 'link' ? <IconCheck size={16} /> : <IconLink size={16} />}
+                {copied === 'link' ? 'تم نسخ الرابط' : 'انسخ الرابط'}
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void shareLink()}>
+                <IconShare size={16} />
+                مشاركة
+              </button>
+            </div>
+          </section>
+        ) : null}
+
+        <div className="studio-grid">
+          <section className="studio-feed" aria-label="الترجمة الفورية">
+            <div className="feed-toolbar">
+              <span className="feed-toolbar-title">
+                <IconCaptions size={16} />
+                الترجمة العربية المباشرة
+              </span>
+              <div className="font-controls" role="group" aria-label="حجم خط الترجمة">
+                <button type="button" className="icon-btn" onClick={() => changeFont(-2)} aria-label="تصغير خط الترجمة">
+                  أ−
+                </button>
+                <button type="button" className="icon-btn" onClick={() => changeFont(2)} aria-label="تكبير خط الترجمة">
+                  أ+
+                </button>
+              </div>
+            </div>
+            <CaptionsFeed
+              captions={captions}
+              fontSize={fontSize}
+              showSource
+              emptyTitle="بانتظار كلام المحاضر…"
+              emptyHint={
+                paused
+                  ? 'الميكروفون متوقف مؤقتًا. اضغط «متابعة البث» لاستئناف الإرسال.'
+                  : 'تحدّث بصوت واضح قرب الهاتف، وستظهر الترجمة العربية هنا بعد لحظات.'
+              }
+            />
+          </section>
+
+          <section className="studio-controls" aria-label="أدوات التحكم">
+            <div className="controls-row">
+              <button
+                type="button"
+                className={`btn btn-lg btn-grow ${paused ? 'btn-primary' : 'btn-secondary'}`}
+                onClick={togglePause}
+                disabled={ending}
+              >
+                {paused ? <IconPlay size={18} /> : <IconPause size={18} />}
+                {paused ? 'متابعة البث' : 'إيقاف مؤقت'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-lg btn-grow"
+                onClick={handleEndSession}
+                disabled={ending}
+              >
+                {ending ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" />
+                    جارٍ الإنهاء…
+                  </>
+                ) : (
+                  <>
+                    <IconStop size={18} />
+                    إنهاء الجلسة
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div
+              className={`mic-meter${paused ? ' is-paused' : ''}`}
+              role="meter"
+              aria-label="مستوى صوت الميكروفون"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(level * 100)}
+            >
+              <span className="mic-meter-icon">{paused ? <IconMicOff size={18} /> : <IconMic size={18} />}</span>
+              <div className="mic-meter-bars" aria-hidden="true">
+                {Array.from({ length: 14 }, (_, i) => {
+                  const threshold = ((i + 1) / 14) * 0.92;
+                  const lit = !paused && online && level >= threshold;
+                  return <span key={i} className={`mic-bar${lit ? ' is-lit' : ''}${i >= 11 ? ' is-hot' : ''}`} />;
+                })}
+              </div>
+              <span className="mic-meter-label">{meterLabel}</span>
+            </div>
+
+            <div className="controls-settings">
+              <SourceLangSelect
+                value={settings.sourceLang}
+                onChange={(value) => applySettings({ ...settings, sourceLang: value })}
+                disabled={!online || ending}
+              />
+              <DialectSelect
+                value={settings.dialect}
+                onChange={(value) => applySettings({ ...settings, dialect: value })}
+                disabled={!online || ending}
+              />
+            </div>
+            <p className="field-hint field-hint-icon">
+              <IconBook size={15} />
+              <span>
+                التغييرات تُطبَّق فورًا على الجمل التالية دون قطع الجلسة. اقتباسات الكتاب المقدس تتبع صياغة
+                ترجمة فان دايك.
+              </span>
+            </p>
+
+            <div className="studio-glossary">
+              <div className="studio-glossary-head">
+                <span className="field-label">
+                  <IconBook size={15} />
+                  قاموس المصطلحات والأسماء
+                </span>
+                <span className={`pill${glossaryDirty ? ' pill-amber' : ' pill-teal'}`}>
+                  {glossaryDirty ? 'غير مطبَّق' : 'مطبَّق'}
+                </span>
+              </div>
+              <GlossaryEditor
+                entries={glossary}
+                onChange={updateGlossaryDraft}
+                disabled={ending}
+                compact
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm btn-block"
+                onClick={applyGlossary}
+                disabled={!online || ending || !glossaryDirty}
+              >
+                {glossaryDirty ? 'تطبيق القاموس على الترجمة' : 'القاموس مطبَّق على الترجمة'}
+              </button>
+              <p className="field-hint">
+                تُستخدم المصطلحات في الجمل التالية دون قطع الجلسة، وتبقى اقتباسات الكتاب المقدس وفق ترجمة فان
+                دايك.
+              </p>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  );
+}
