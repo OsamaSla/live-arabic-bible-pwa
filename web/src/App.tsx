@@ -59,9 +59,12 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, BoundaryState>
 }
 
 export default function App() {
+  // Vite sets BASE_URL to the configured base (e.g. /live-arabic-bible-pwa/).
+  // React Router's basename must not have a trailing slash.
+  const basename = import.meta.env.BASE_URL.replace(/\/+$/, '');
   return (
     <AppErrorBoundary>
-      <BrowserRouter>
+      <BrowserRouter basename={basename}>
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />
