@@ -2,7 +2,7 @@
 
 A mobile-first, RTL Arabic PWA that turns live Bible teaching spoken in **English, German, Hebrew or French** into **Arabic captions and Arabic speech** in near real time. The speaker opens `/host`; listeners scan a QR code or enter a 6-character room code at `/join?room=CODE` — no app install and no account required.
 
-> **Status:** verified locally, not yet published. No GitHub repository, Firebase project or Cloud Run service has been created or deployed from this workspace.
+> **Status:** published. Web app (GitHub Pages): https://osamasla.github.io/live-arabic-bible-pwa/ ; relay (Cloud Run, `us-central1`): https://assembly-relay-647392481764.us-central1.run.app . Firebase is not configured (Firestore mirror disabled); the Pages workflow supplies `VITE_API_URL` automatically.
 
 ## Demo
 
