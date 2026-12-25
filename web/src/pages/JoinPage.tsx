@@ -15,6 +15,7 @@ import {
 import { fetchPublicConfig, fetchSessionInfo, relayWsUrl } from '../lib/api';
 import { describeError } from '../lib/errors';
 import { PcmPlayer } from '../lib/audio/player';
+import { BrowserTts } from '../lib/speech';
 import { modeHasAudio, modeHasCaptions } from '../lib/mode';
 import { sourceLangLabel, dialectLabel } from '../lib/room';
 import { readStored, writeStored, toArabicDigits } from '../lib/format';
@@ -163,6 +164,9 @@ export default function JoinPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const playerRef = useRef<PcmPlayer | null>(null);
+  const ttsRef = useRef<BrowserTts | null>(null);
+  const clientTtsRef = useRef(false);
+  const lastCaptionIdRef = useRef(0);
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const audioOutRateRef = useRef(AUDIO_OUT_SAMPLE_RATE);
 
@@ -182,11 +186,14 @@ export default function JoinPage() {
     setCaptions([]);
     setJoined(null);
     joinedRef.current = false;
+    lastCaptionIdRef.current = 0;
+    ttsRef.current?.cancel();
 
     Promise.all([fetchPublicConfig(controller.signal), fetchSessionInfo(code, controller.signal)])
       .then(([cfg, sessionInfo]) => {
         if (cancelled) return;
         setDemoMode(cfg.demoMode);
+        clientTtsRef.current = cfg.providers.tts === 'browser';
         setInfo(sessionInfo);
         if (sessionInfo.status === 'not_found') {
           setErrorMsg('لم نعثر على جلسة بهذا الرمز. تأكّد من الرمز أو اطلب من المحاضر رابط الدعوة.');
@@ -217,11 +224,14 @@ export default function JoinPage() {
     };
   }, [code, reloadNonce, updatePhase]);
 
-  // Dispose the audio context when leaving the page.
+  // Dispose the audio context / stop browser speech when leaving the page.
   useEffect(
     () => () => {
       playerRef.current?.dispose();
       playerRef.current = null;
+      const tts = ttsRef.current;
+      ttsRef.current = null;
+      tts?.cancel();
     },
     [],
   );
@@ -243,6 +253,7 @@ export default function JoinPage() {
     (kind: EndedKind, detail: string | null) => {
       if (phaseRef.current === 'ended') return;
       playerRef.current?.clear();
+      ttsRef.current?.cancel();
       updatePhase('ended');
       setEndedKind(kind);
       setEndedDetail(detail);
@@ -264,9 +275,19 @@ export default function JoinPage() {
   );
 
   function onAudio(pcm: Int16Array): void {
+    if (clientTtsRef.current) return;
     if (phaseRef.current !== 'live' && phaseRef.current !== 'joining') return;
     if (!modeHasAudio(modeRef.current)) return;
     playerRef.current?.enqueue(pcm, audioOutRateRef.current);
+  }
+
+  function speakCaption(caption: CaptionEvent): void {
+    if (!clientTtsRef.current) return;
+    if (!modeHasAudio(modeRef.current)) return;
+    if (phaseRef.current !== 'live' && phaseRef.current !== 'joining') return;
+    if (!BrowserTts.isSupported()) return;
+    if (!ttsRef.current) ttsRef.current = new BrowserTts();
+    ttsRef.current.speak(caption.arabic, caption.dialect);
   }
 
   function onEvent(ev: ServerEvent, socket: ReconnectingSocket): void {
@@ -282,17 +303,31 @@ export default function JoinPage() {
         setLiveStatus(ev.status);
         setGraceSeconds(undefined);
         if (ev.audio.sampleRate > 0) audioOutRateRef.current = ev.audio.sampleRate;
+        clientTtsRef.current = ev.clientTts;
+        if (ev.history.length > 0) {
+          lastCaptionIdRef.current = Math.max(
+            lastCaptionIdRef.current,
+            ...ev.history.map((caption) => caption.id),
+          );
+        }
+        if (ev.clientTts && !BrowserTts.isSupported()) {
+          setNotice('متصفحك لا يدعم تحويل النص إلى صوت؛ ستعمل الترجمة النصية فقط.');
+        }
         if (phaseRef.current === 'joining' || phaseRef.current === 'live') updatePhase('live');
         // The server keeps the mode per socket; make sure it matches our latest choice.
         socket.sendJson({ type: 'set-mode', mode: modeRef.current });
         break;
-      case 'caption':
+      case 'caption': {
+        const isNew = ev.id > lastCaptionIdRef.current;
+        if (isNew) lastCaptionIdRef.current = ev.id;
         setCaptions((prev) => {
           if (prev.some((c) => c.id === ev.id)) return prev;
           const next = [...prev, ev];
           return next.length > 80 ? next.slice(next.length - 80) : next;
         });
+        if (isNew) speakCaption(ev);
         break;
+      }
       case 'settings':
         setSettings(ev.settings);
         break;
@@ -341,6 +376,7 @@ export default function JoinPage() {
       socket.sendJson({ type: 'set-mode', mode: modeRef.current });
     } else if (state === 'reconnecting') {
       playerRef.current?.clear();
+      ttsRef.current?.cancel();
     } else if (state === 'fatal') {
       const closeCode = stateInfo?.closeCode ?? 0;
       if (closeCode === WS_CLOSE.ROOM_FULL) {
@@ -410,6 +446,7 @@ export default function JoinPage() {
       void player.resume();
     } else {
       playerRef.current?.clear();
+      ttsRef.current?.cancel();
     }
     const sent = relaySocketRef.current?.sendJson({ type: 'set-mode', mode: next }) ?? false;
     if (!sent && phaseRef.current === 'live') {
@@ -418,6 +455,7 @@ export default function JoinPage() {
   }
 
   function leave(): void {
+    ttsRef.current?.cancel();
     relaySocketRef.current?.sendJson({ type: 'leave' });
     navigate('/');
   }
@@ -432,6 +470,7 @@ export default function JoinPage() {
 
   function tryAnotherCode(): void {
     playerRef.current?.clear();
+    ttsRef.current?.cancel();
     setJoined(null);
     joinedRef.current = false;
     setNotice(null);

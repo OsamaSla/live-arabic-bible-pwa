@@ -26,6 +26,7 @@ import {
 } from '../lib/firebase';
 import { MicCapture } from '../lib/audio/capture';
 import { dbToLevel } from '../lib/audio/pcm';
+import { BrowserStt, languageCodeForRecognition, recognitionLangForSource } from '../lib/speech';
 import { joinUrlFor } from '../lib/room';
 import { readStored, writeStored, toArabicDigits } from '../lib/format';
 import { cleanGlossary, glossaryEquals, parseStoredGlossary, serializeGlossary } from '../lib/glossary';
@@ -203,8 +204,30 @@ export default function HostPage() {
   const [endedInfo, setEndedInfo] = useState<EndedInfo | null>(null);
 
   const captureRef = useRef<MicCapture | null>(null);
+  const sttRef = useRef<BrowserStt | null>(null);
+  const clientSttRef = useRef(false);
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const wake = useWakeLock(phase === 'studio');
+
+  /** Creates (once) the host-side Web Speech recognition helper. */
+  function ensureBrowserStt(source: SourceLang): BrowserStt | null {
+    if (sttRef.current) return sttRef.current;
+    if (!BrowserStt.isSupported()) return null;
+    const stt = new BrowserStt(recognitionLangForSource(source), {
+      onFinal: (text) => {
+        const language = languageCodeForRecognition(stt.lang);
+        relaySocketRef.current?.sendJson({ type: 'transcript', text, ...(language ? { language } : {}) });
+      },
+      onError: (message) => setNotice(message),
+    });
+    sttRef.current = stt;
+    return stt;
+  }
+
+  function stopBrowserStt(): void {
+    sttRef.current?.stop();
+    sttRef.current = null;
+  }
 
   // Host glossary edits are kept on this device until a session starts (or is
   // applied live), so recurring names do not need retyping each week.
@@ -230,6 +253,7 @@ export default function HostPage() {
       .then((c) => {
         setCfg(c);
         setDemoMode(c.demoMode);
+        clientSttRef.current = c.providers.stt === 'browser';
         setCfgError(null);
       })
       .catch((err: unknown) => {
@@ -260,12 +284,15 @@ export default function HostPage() {
     };
   }, []);
 
-  // Stop the microphone if the page unmounts mid-session.
+  // Stop the microphone and browser speech recognition if the page unmounts mid-session.
   useEffect(
     () => () => {
       const capture = captureRef.current;
       captureRef.current = null;
       if (capture) void capture.stop();
+      const stt = sttRef.current;
+      sttRef.current = null;
+      stt?.stop();
     },
     [],
   );
@@ -321,6 +348,7 @@ export default function HostPage() {
       const capture = captureRef.current;
       captureRef.current = null;
       if (capture) void capture.stop();
+      stopBrowserStt();
       if (active && active.docMirrored && firebaseRef.current) {
         void firebaseRef.current.markSessionEnded(active.code);
       }
@@ -346,9 +374,14 @@ export default function HostPage() {
     if (state === 'open') {
       // Resume streaming microphone audio unless the host paused intentionally.
       captureRef.current?.setPaused(pausedRef.current);
+      if (clientSttRef.current) {
+        if (pausedRef.current) stopBrowserStt();
+        else ensureBrowserStt(settings.sourceLang)?.start();
+      }
       if (endingRef.current) finishSession('host-ended');
     } else if (state === 'connecting' || state === 'reconnecting') {
       captureRef.current?.setPaused(true);
+      if (clientSttRef.current) stopBrowserStt();
     } else if (state === 'fatal') {
       const code = info?.closeCode ?? 0;
       if (code === WS_CLOSE.REPLACED) finishSession('replaced');
@@ -368,6 +401,17 @@ export default function HostPage() {
         setListeners(ev.listeners);
         setDemoMode(ev.demoMode);
         syncGlossaryFromServer(ev.glossary ?? []);
+        // Browser STT is authoritative from the room state; keep recognition in sync.
+        clientSttRef.current = ev.clientStt;
+        if (ev.clientStt) {
+          if (phaseRef.current === 'studio' && !pausedRef.current) {
+            const stt = ensureBrowserStt(ev.settings.sourceLang);
+            stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang));
+            stt?.start();
+          }
+        } else {
+          stopBrowserStt();
+        }
         break;
       case 'caption':
         setCaptions((prev) => {
@@ -378,6 +422,9 @@ export default function HostPage() {
         break;
       case 'settings':
         setSettings(ev.settings);
+        if (clientSttRef.current) {
+          ensureBrowserStt(ev.settings.sourceLang)?.setLanguage(recognitionLangForSource(ev.settings.sourceLang));
+        }
         break;
       case 'glossary':
         syncGlossaryFromServer(ev.glossary);
@@ -440,15 +487,22 @@ export default function HostPage() {
       return;
     }
 
+    const useBrowserStt = cfg?.providers.stt === 'browser' || clientSttRef.current;
+    if (useBrowserStt && !BrowserStt.isSupported()) {
+      setStartError('متصفحك لا يدعم التعرّف على الكلام (Web Speech API). استخدم Chrome أو Edge أو Safari.');
+      return;
+    }
+
     updatePhase('starting');
     endingRef.current = false;
     setEnding(false);
     setNotice(null);
+    clientSttRef.current = useBrowserStt;
 
     // 1) Microphone first, while still inside the tap's user activation (audio unlock).
     const capture = new MicCapture({
       onFrame: (pcm) => {
-        relaySocketRef.current?.sendBinary(pcm);
+        if (!clientSttRef.current) relaySocketRef.current?.sendBinary(pcm);
       },
       onLevel: (db) => {
         setLevel(dbToLevel(db));
@@ -462,6 +516,13 @@ export default function HostPage() {
       return;
     }
     capture.setPaused(true); // silent until the host socket is open
+
+    // Start browser speech recognition inside the tap's user activation when configured.
+    if (useBrowserStt) {
+      ensureBrowserStt(sourceLang)?.start();
+    } else {
+      stopBrowserStt();
+    }
 
     // 2) Identity token when the relay requires auth (or the host chose to sign in).
     let idToken: string | null = null;
@@ -483,6 +544,7 @@ export default function HostPage() {
       }
     } catch (err) {
       void capture.stop();
+      stopBrowserStt();
       if (err instanceof AppError) setStartError(err.message);
       else setStartError(describeAuthError(err) ?? 'تعذّر التحقق من حسابك. حاول مرة أخرى.');
       updatePhase('setup');
@@ -518,6 +580,7 @@ export default function HostPage() {
     }
     if (!created) {
       void capture.stop();
+      stopBrowserStt();
       updatePhase('setup');
       return;
     }
@@ -560,6 +623,9 @@ export default function HostPage() {
 
   function applySettings(next: SessionSettings): void {
     setSettings(next);
+    if (clientSttRef.current) {
+      ensureBrowserStt(next.sourceLang)?.setLanguage(recognitionLangForSource(next.sourceLang));
+    }
     const sent = relaySocketRef.current?.sendJson({ type: 'update-settings', settings: next }) ?? false;
     if (!sent) setNotice('سيتعذّر تطبيق التغيير الآن لأن الاتصال غير مستقر؛ ستُعتمد إعدادات الجلسة الحالية.');
     const active = sessionRef.current;
@@ -583,6 +649,10 @@ export default function HostPage() {
     setPaused(next);
     // While offline the capture stays paused; it resumes when the socket reopens.
     captureRef.current?.setPaused(next || relay.state !== 'open');
+    if (clientSttRef.current) {
+      if (next) stopBrowserStt();
+      else if (relay.state === 'open') ensureBrowserStt(settings.sourceLang)?.start();
+    }
     if (next) setLevel(0);
   }
 

@@ -1,0 +1,349 @@
+import type { SourceLang, TargetDialect } from '@assembly/shared';
+
+/** ---------- Language mapping helpers ---------- */
+
+const RECOGNITION_LANG: Record<Exclude<SourceLang, 'auto'>, string> = {
+  en: 'en-US',
+  de: 'de-DE',
+  he: 'he-IL',
+  fr: 'fr-FR',
+};
+
+export function recognitionLangForSource(sourceLang: SourceLang): string {
+  if (sourceLang !== 'auto') return RECOGNITION_LANG[sourceLang];
+  const nav = typeof navigator !== 'undefined' && typeof navigator.language === 'string' ? navigator.language : '';
+  const prefix = nav.split('-')[0]?.toLowerCase() ?? '';
+  if (prefix === 'en' || prefix === 'de' || prefix === 'he' || prefix === 'fr') return nav;
+  return 'en-US';
+}
+
+/** Maps a BCP-47 recognition language (en-US, de-DE…) to a supported source code. */
+export function languageCodeForRecognition(lang: string): string | undefined {
+  const prefix = lang.split('-')[0]?.toLowerCase();
+  return prefix === 'en' || prefix === 'de' || prefix === 'he' || prefix === 'fr' ? prefix : undefined;
+}
+
+const TTS_LANG: Record<TargetDialect, string> = {
+  msa: 'ar-SA',
+  gulf: 'ar-SA',
+  egyptian: 'ar-EG',
+  levantine: 'ar-LB',
+  maghrebi: 'ar-MA',
+};
+
+export function ttsLangForDialect(dialect: TargetDialect): string {
+  return TTS_LANG[dialect] ?? 'ar-SA';
+}
+
+/** Picks the closest available Arabic voice for the requested dialect. */
+export function pickArabicVoice(
+  voices: readonly SpeechSynthesisVoice[],
+  dialect: TargetDialect,
+): SpeechSynthesisVoice | null {
+  const target = ttsLangForDialect(dialect).toLowerCase();
+  const normalized = (voice: SpeechSynthesisVoice): string => voice.lang.toLowerCase().replace('_', '-');
+  return (
+    voices.find((voice) => normalized(voice) === target) ??
+    voices.find((voice) => normalized(voice).startsWith(`${target.split('-')[0]}-`)) ??
+    voices.find((voice) => normalized(voice).startsWith('ar')) ??
+    null
+  );
+}
+
+/** ---------- Browser SpeechRecognition (host STT) ---------- */
+
+export interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+  confidence?: number;
+}
+
+export interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  readonly length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+export interface SpeechRecognitionResultListLike {
+  readonly length: number;
+  [index: number]: SpeechRecognitionResultLike;
+}
+
+export interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: SpeechRecognitionResultListLike;
+}
+
+export interface SpeechRecognitionErrorEventLike {
+  error: string;
+  message?: string;
+}
+
+export interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+export type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+export function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+export interface BrowserSttHandlers {
+  /** Called with each final utterance; language is exposed via `stt.lang`. */
+  onFinal: (text: string) => void;
+  onError?: (message: string) => void;
+}
+
+const STT_RESTART_DELAY_MS = 300;
+
+/**
+ * Host-side speech recognition using the browser Web Speech API.
+ * Keeps listening across Chrome's automatic session timeouts by restarting on end.
+ */
+export class BrowserStt {
+  private recognition: SpeechRecognitionLike | null = null;
+  private running = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly ctor: SpeechRecognitionCtor | null;
+  private currentLang: string;
+
+  constructor(language: string, private readonly handlers: BrowserSttHandlers) {
+    this.currentLang = language;
+    this.ctor = getSpeechRecognitionCtor();
+  }
+
+  static isSupported(): boolean {
+    return getSpeechRecognitionCtor() !== null;
+  }
+
+  get active(): boolean {
+    return this.running;
+  }
+
+  get lang(): string {
+    return this.currentLang;
+  }
+
+  start(): void {
+    if (this.running) return;
+    if (!this.ctor) {
+      this.handlers.onError?.('متصفحك لا يدعم التعرّف على الكلام. استخدم Chrome أو Edge أو Safari.');
+      return;
+    }
+    this.running = true;
+    this.spawn();
+  }
+
+  stop(): void {
+    this.running = false;
+    this.clearTimer();
+    const rec = this.recognition;
+    this.recognition = null;
+    if (rec) {
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.abort();
+      } catch {
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  setLanguage(language: string): void {
+    if (language === this.currentLang) return;
+    this.currentLang = language;
+    if (!this.running) return;
+    this.detachCurrent();
+    this.spawn();
+  }
+
+  private clearTimer(): void {
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
+  private detachCurrent(): void {
+    this.clearTimer();
+    const rec = this.recognition;
+    this.recognition = null;
+    if (!rec) return;
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    try {
+      rec.abort();
+    } catch {
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private scheduleRestart(delay: number): void {
+    this.clearTimer();
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (this.running) this.spawn();
+    }, delay);
+  }
+
+  private spawn(): void {
+    if (!this.running || !this.ctor) return;
+    const rec = new this.ctor();
+    rec.lang = this.currentLang;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        if (!result?.isFinal) continue;
+        const text = (result[0]?.transcript ?? '').trim();
+        if (text) this.handlers.onFinal(text);
+      }
+    };
+
+    rec.onerror = (event) => {
+      if (!this.running) return;
+      if (event.error === 'no-speech' || event.error === 'aborted') return;
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+        this.running = false;
+        this.handlers.onError?.('مُنع الوصول إلى خدمة التعرّف على الكلام. اسمح بالميكروفون للتعرّف الصوتي ثم أعد المحاولة.');
+        return;
+      }
+      if (event.error === 'network') {
+        this.handlers.onError?.('تعذّر الاتصال بخدمة التعرّف على الكلام. تحقّق من الإنترنت وسيُعاد الاستماع تلقائيًا.');
+      }
+    };
+
+    rec.onend = () => {
+      if (this.recognition === rec) this.recognition = null;
+      if (!this.running) return;
+      this.scheduleRestart(STT_RESTART_DELAY_MS);
+    };
+
+    this.recognition = rec;
+    try {
+      rec.start();
+    } catch {
+      this.recognition = null;
+      if (this.running) this.scheduleRestart(500);
+    }
+  }
+}
+
+/** ---------- Browser speechSynthesis (listener TTS) ---------- */
+
+const TTS_MAX_PENDING = 3;
+
+/**
+ * Listener-side Arabic speech synthesis with a bounded queue so playback stays
+ * near live captions instead of building a long backlog.
+ */
+export class BrowserTts {
+  private readonly synth: SpeechSynthesis | null;
+  private queue: Array<{ text: string; dialect: TargetDialect }> = [];
+  private speaking = false;
+  private generation = 0;
+  private watchdog: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    this.synth = typeof window !== 'undefined' && 'speechSynthesis' in window ? window.speechSynthesis : null;
+  }
+
+  static isSupported(): boolean {
+    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+  }
+
+  static hasArabicVoice(): boolean {
+    if (!BrowserTts.isSupported()) return false;
+    return window.speechSynthesis
+      .getVoices()
+      .some((voice) => voice.lang.toLowerCase().replace('_', '-').startsWith('ar'));
+  }
+
+  speak(text: string, dialect: TargetDialect): void {
+    if (!this.synth) return;
+    const clean = text.trim();
+    if (!clean) return;
+    if (this.queue.length >= TTS_MAX_PENDING) this.queue.shift();
+    this.queue.push({ text: clean, dialect });
+    if (!this.speaking) this.next(this.generation);
+  }
+
+  cancel(): void {
+    this.generation += 1;
+    this.queue = [];
+    this.speaking = false;
+    if (this.watchdog !== null) {
+      clearTimeout(this.watchdog);
+      this.watchdog = null;
+    }
+    try {
+      this.synth?.cancel();
+    } catch {
+      // ignore
+    }
+  }
+
+  private next(gen: number): void {
+    if (gen !== this.generation) return;
+    const item = this.queue.shift();
+    if (!item || !this.synth) {
+      this.speaking = false;
+      return;
+    }
+    this.speaking = true;
+    const utterance = new SpeechSynthesisUtterance(item.text);
+    utterance.lang = ttsLangForDialect(item.dialect);
+    const voice = pickArabicVoice(this.synth.getVoices(), item.dialect);
+    if (voice) utterance.voice = voice;
+    utterance.rate = 1;
+
+    let done = false;
+    const finish = (): void => {
+      if (done || gen !== this.generation) return;
+      done = true;
+      if (this.watchdog !== null) {
+        clearTimeout(this.watchdog);
+        this.watchdog = null;
+      }
+      this.speaking = false;
+      this.next(gen);
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
+    // Safety net for browsers that occasionally drop onend.
+    this.watchdog = setTimeout(finish, Math.min(30000, 1500 + item.text.length * 90));
+    try {
+      this.synth.speak(utterance);
+    } catch {
+      finish();
+    }
+  }
+}
