@@ -1,0 +1,256 @@
+import {
+  AUDIO_IN_SAMPLE_RATE,
+  type CaptionEvent,
+  type GlossaryEntry,
+  type SessionSettings,
+} from '@assembly/shared';
+import type {
+  Providers,
+  SttStream,
+  TranslationContextPair,
+} from '../providers/types';
+import { toError } from '../providers/http';
+import type { Logger } from '../logger';
+
+export interface PipelineCallbacks {
+  onCaption(caption: CaptionEvent): void;
+  onAudio(pcm: Int16Array, sampleRate: number): void;
+  onError(error: Error, stage: 'stt' | 'mt' | 'tts'): void;
+  /** Called when a caption's TTS was skipped to protect real-time latency. */
+  onDropped?(reason: 'backlog', text: string): void;
+}
+
+export interface PipelineDeps {
+  providers: Providers;
+  settings: SessionSettings;
+  /** Host's custom glossary applied to each translation. */
+  glossary?: GlossaryEntry[];
+  /** If more captions than this are waiting for TTS, TTS is skipped to stay live. */
+  maxBacklog: number;
+  callbacks: PipelineCallbacks;
+  now?: () => number;
+  logger?: Logger;
+}
+
+export interface PipelineStats {
+  segmentsIn: number;
+  captionsOut: number;
+  audioOut: number;
+  audioSkipped: number;
+  queueOverflowDropped: number;
+  errors: number;
+  queueLength: number;
+}
+
+const MAX_QUEUED_SEGMENTS = 50;
+
+/**
+ * Per-room translation pipeline:
+ *   STT stream -> ordered segment queue -> MT -> caption fan-out -> TTS -> audio fan-out.
+ *
+ * Segments are processed strictly in order so captions and speech stay
+ * synchronised. Latency guard: when more than `maxBacklog` segments are
+ * waiting, the current one is still translated (caption) but its TTS is
+ * skipped — a live assembly cares more about "now" than replaying a backlog.
+ */
+export class TranslationPipeline {
+  private settings: SessionSettings;
+  private glossary: GlossaryEntry[];
+  private readonly now: () => number;
+  private readonly logger?: Logger;
+  private readonly abort = new AbortController();
+
+  private queue: Array<{ text: string; language?: string }> = [];
+  private draining = false;
+  private closed = false;
+
+  private stream: SttStream | null = null;
+  private streamGeneration = 0;
+  private restartChain: Promise<void> = Promise.resolve();
+
+  private context: TranslationContextPair[] = [];
+  private nextCaptionId = 0;
+
+  private readonly stats = {
+    segmentsIn: 0,
+    captionsOut: 0,
+    audioOut: 0,
+    audioSkipped: 0,
+    queueOverflowDropped: 0,
+    errors: 0,
+  };
+
+  constructor(private readonly deps: PipelineDeps) {
+    this.settings = { ...deps.settings };
+    this.glossary = (deps.glossary ?? []).map((entry) => ({ ...entry }));
+    this.now = deps.now ?? Date.now;
+    this.logger = deps.logger;
+  }
+
+  async start(): Promise<void> {
+    if (this.closed) throw new Error('Pipeline is closed');
+    await this.openStream();
+  }
+
+  private async openStream(): Promise<void> {
+    const generation = ++this.streamGeneration;
+    const stream = await this.deps.providers.stt.openStream({
+      language: this.settings.sourceLang,
+      sampleRate: AUDIO_IN_SAMPLE_RATE,
+      onFinal: (segment) => this.handleFinal(segment.text, segment.language),
+      onError: (error) => {
+        if (!this.closed && generation === this.streamGeneration) {
+          this.fail('stt', error);
+        }
+      },
+    });
+    if (this.closed || generation !== this.streamGeneration) {
+      await stream.end().catch(() => undefined);
+      return;
+    }
+    this.stream = stream;
+  }
+
+  /** Feed host microphone audio (mono PCM16 @ 16 kHz). Drops audio while (re)starting. */
+  pushAudio(pcm: Int16Array): void {
+    if (this.closed || pcm.length === 0) return;
+    this.stream?.pushAudio(pcm);
+  }
+
+  /**
+   * Applies new settings. A dialect change affects the next translation;
+   * a source-language change reopens the STT stream.
+   */
+  setSettings(next: SessionSettings): Promise<void> {
+    const previous = this.settings;
+    this.settings = { ...next };
+    if (previous.sourceLang === next.sourceLang) return Promise.resolve();
+    this.restartChain = this.restartChain
+      .then(() => this.restartStream())
+      .catch((err) => this.fail('stt', err));
+    return this.restartChain;
+  }
+
+  /** Replaces the glossary for the next translations; in-flight ones keep their copy. */
+  setGlossary(next: GlossaryEntry[]): void {
+    this.glossary = next.map((entry) => ({ ...entry }));
+  }
+
+  private async restartStream(): Promise<void> {
+    if (this.closed) return;
+    const old = this.stream;
+    this.stream = null;
+    await this.openStream();
+    if (old) await old.end().catch(() => undefined);
+  }
+
+  getStats(): PipelineStats {
+    return { ...this.stats, queueLength: this.queue.length };
+  }
+
+  async stop(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.streamGeneration += 1;
+    this.abort.abort();
+    this.queue = [];
+    const stream = this.stream;
+    this.stream = null;
+    if (stream) await stream.end().catch(() => undefined);
+    await this.restartChain.catch(() => undefined);
+  }
+
+  private handleFinal(rawText: string, language?: string): void {
+    if (this.closed) return;
+    const text = rawText.trim();
+    if (!text) return;
+    this.stats.segmentsIn += 1;
+    if (this.queue.length >= MAX_QUEUED_SEGMENTS) {
+      this.queue.shift();
+      this.stats.queueOverflowDropped += 1;
+    }
+    this.queue.push(language ? { text, language } : { text });
+    void this.drain();
+  }
+
+  private async drain(): Promise<void> {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      while (!this.closed && this.queue.length > 0) {
+        const item = this.queue.shift()!;
+        const dialect = this.settings.dialect;
+        const language =
+          item.language ??
+          (this.settings.sourceLang === 'auto' ? undefined : this.settings.sourceLang);
+
+        let arabic: string;
+        try {
+          const result = await this.deps.providers.mt.translate({
+            text: item.text,
+            ...(language ? { language } : {}),
+            dialect,
+            ...(this.glossary.length > 0
+              ? { glossary: this.glossary.map((entry) => ({ ...entry })) }
+              : {}),
+            context: this.context.slice(-4),
+            signal: this.abort.signal,
+          });
+          arabic = result.arabic.trim();
+          if (!arabic) throw new Error('Translator returned empty text');
+        } catch (err) {
+          if (!this.closed) this.fail('mt', err);
+          continue;
+        }
+        if (this.closed) break;
+
+        const skipAudio = this.queue.length > this.deps.maxBacklog;
+        const caption: CaptionEvent = {
+          type: 'caption',
+          id: ++this.nextCaptionId,
+          source: item.text,
+          arabic,
+          dialect,
+          ...(language ? { sourceLang: language } : {}),
+          ts: this.now(),
+          audio: !skipAudio,
+        };
+        this.context.push({ source: item.text, arabic });
+        if (this.context.length > 8) this.context.shift();
+        this.stats.captionsOut += 1;
+        this.deps.callbacks.onCaption(caption);
+
+        if (skipAudio) {
+          this.stats.audioSkipped += 1;
+          this.deps.callbacks.onDropped?.('backlog', item.text);
+          this.logger?.warn('TTS skipped to keep latency low', { queued: this.queue.length });
+          continue;
+        }
+
+        try {
+          const tts = await this.deps.providers.tts.synthesize({
+            text: arabic,
+            dialect,
+            signal: this.abort.signal,
+          });
+          if (this.closed) break;
+          if (tts.pcm.length > 0) {
+            this.stats.audioOut += 1;
+            this.deps.callbacks.onAudio(tts.pcm, tts.sampleRate);
+          }
+        } catch (err) {
+          if (!this.closed) this.fail('tts', err);
+        }
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private fail(stage: 'stt' | 'mt' | 'tts', error: unknown): void {
+    this.stats.errors += 1;
+    const err = toError(error);
+    this.logger?.warn(`Pipeline ${stage} error`, { message: err.message });
+    this.deps.callbacks.onError(err, stage);
+  }
+}

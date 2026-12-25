@@ -1,0 +1,142 @@
+import type { Config } from '../config';
+import { ConfigError } from '../config';
+import { loadScriptureCorpus } from '../scripture/vanDyke';
+import type { Providers } from './types';
+import { MockSttProvider } from './stt/mock';
+import { OpenAiSttProvider } from './stt/openai';
+import { DeepgramSttProvider } from './stt/deepgram';
+import { MockTranslator } from './mt/mock';
+import { OpenAiTranslator } from './mt/openai';
+import { MockTtsProvider } from './tts/mock';
+import { OpenAiTtsProvider } from './tts/openai';
+import { ElevenLabsTtsProvider } from './tts/elevenlabs';
+
+export interface SelectedProviders extends Providers {
+  /** True when at least one stage runs on the demo mock instead of a real provider. */
+  demoMode: boolean;
+}
+
+/**
+ * Chooses provider adapters from configuration.
+ *
+ * PROVIDER_MODE:
+ *  - auto (default): use a real provider when its credentials are present, else mock.
+ *  - live: every stage must be real; missing credentials fail startup.
+ *  - mock: force mocks everywhere (useful for local development and CI).
+ */
+export function selectProviders(cfg: Config): SelectedProviders {
+  const timeoutMs = cfg.PROVIDER_TIMEOUT_MS;
+  const openaiKey = cfg.OPENAI_API_KEY;
+  const deepgramKey = cfg.DEEPGRAM_API_KEY;
+  const elevenKey = cfg.ELEVENLABS_API_KEY;
+  const elevenVoice = cfg.ELEVENLABS_VOICE_ID;
+  // Always loaded so a broken VAN_DYKE_DATA_PATH fails fast at startup.
+  const scripture = loadScriptureCorpus(cfg.VAN_DYKE_DATA_PATH);
+
+  const forceMock = cfg.PROVIDER_MODE === 'mock';
+  const forceLive = cfg.PROVIDER_MODE === 'live';
+
+  const requireKey = (name: string, key: string | undefined): string => {
+    if (!key) {
+      throw new ConfigError(
+        `PROVIDER_MODE=live requires ${name} (or set PROVIDER_MODE=auto/mock).`,
+      );
+    }
+    return key;
+  };
+
+  // ----- STT -----
+  let stt: Providers['stt'];
+  if (forceMock) stt = new MockSttProvider();
+  else {
+    const choice = cfg.STT_PROVIDER === 'auto'
+      ? deepgramKey ? 'deepgram' : openaiKey ? 'openai' : 'mock'
+      : cfg.STT_PROVIDER;
+    switch (choice) {
+      case 'deepgram':
+        stt = new DeepgramSttProvider({
+          apiKey: requireKey('DEEPGRAM_API_KEY', deepgramKey),
+          model: cfg.DEEPGRAM_STT_MODEL,
+        });
+        break;
+      case 'openai':
+        stt = new OpenAiSttProvider({
+          apiKey: requireKey('OPENAI_API_KEY', openaiKey),
+          baseUrl: cfg.OPENAI_BASE_URL,
+          model: cfg.OPENAI_STT_MODEL,
+          timeoutMs,
+          ...(cfg.OPENAI_STT_PROMPT ? { prompt: cfg.OPENAI_STT_PROMPT } : {}),
+        });
+        break;
+      case 'mock':
+        if (forceLive) {
+          throw new ConfigError('PROVIDER_MODE=live cannot use the mock STT provider.');
+        }
+        stt = new MockSttProvider();
+        break;
+    }
+  }
+
+  // ----- MT -----
+  let mt: Providers['mt'];
+  if (forceMock) mt = new MockTranslator();
+  else {
+    const choice = cfg.MT_PROVIDER === 'auto' ? (openaiKey ? 'openai' : 'mock') : cfg.MT_PROVIDER;
+    switch (choice) {
+      case 'openai':
+        mt = new OpenAiTranslator({
+          apiKey: requireKey('OPENAI_API_KEY', openaiKey),
+          baseUrl: cfg.OPENAI_BASE_URL,
+          model: cfg.OPENAI_MT_MODEL,
+          timeoutMs,
+          scripture,
+        });
+        break;
+      case 'mock':
+        if (forceLive) {
+          throw new ConfigError('PROVIDER_MODE=live cannot use the mock translator.');
+        }
+        mt = new MockTranslator();
+        break;
+    }
+  }
+
+  // ----- TTS -----
+  let tts: Providers['tts'];
+  if (forceMock) tts = new MockTtsProvider();
+  else {
+    const choice = cfg.TTS_PROVIDER === 'auto'
+      ? elevenKey && elevenVoice ? 'elevenlabs' : openaiKey ? 'openai' : 'mock'
+      : cfg.TTS_PROVIDER;
+    switch (choice) {
+      case 'elevenlabs':
+        tts = new ElevenLabsTtsProvider({
+          apiKey: requireKey('ELEVENLABS_API_KEY', elevenKey),
+          voiceId: requireKey('ELEVENLABS_VOICE_ID', elevenVoice),
+          model: cfg.ELEVENLABS_TTS_MODEL,
+          timeoutMs,
+          maxChars: cfg.TTS_MAX_CHARS,
+        });
+        break;
+      case 'openai':
+        tts = new OpenAiTtsProvider({
+          apiKey: requireKey('OPENAI_API_KEY', openaiKey),
+          baseUrl: cfg.OPENAI_BASE_URL,
+          model: cfg.OPENAI_TTS_MODEL,
+          voice: cfg.OPENAI_TTS_VOICE,
+          timeoutMs,
+          maxChars: cfg.TTS_MAX_CHARS,
+        });
+        break;
+      case 'mock':
+        if (forceLive) {
+          throw new ConfigError('PROVIDER_MODE=live cannot use the mock TTS provider.');
+        }
+        tts = new MockTtsProvider();
+        break;
+    }
+  }
+
+  const demoMode = stt.name === 'mock' || mt.name === 'mock' || tts.name === 'mock';
+  return { stt, mt, tts, demoMode };
+}

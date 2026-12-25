@@ -1,0 +1,25 @@
+{
+  "translation": "van-dyke",
+  "title": "الكتاب المقدس — ترجمة فان دايك (Smith & Van Dyke, 1865)",
+  "note": "Starter corpus of well-known public-domain Van Dyke verses used to ground Scripture quotations. Add more verses in this format, or point VAN_DYKE_DATA_PATH at a larger JSON file with the same shape.",
+  "verses": [
+    { "book": "Genesis", "chapter": 1, "verse": 1, "text": "في البدء خلق الله السماوات والأرض." },
+    { "book": "Psalms", "chapter": 23, "verse": 1, "text": "الرب راعي فلا يعوزني شيء." },
+    { "book": "Psalms", "chapter": 119, "verse": 105, "text": "سراج لرجلي كلامك ونور لسبيلي." },
+    { "book": "Proverbs", "chapter": 3, "verse": 5, "text": "توكل على الرب بكل قلبك وعلى فهمك لا تعتمد." },
+    { "book": "Isaiah", "chapter": 41, "verse": 10, "text": "لا تخف لأني معك. لا تتلفت لأني إلهك. قد أيدتك بل أعنتك بل عضدتك بيمين بري." },
+    { "book": "Matthew", "chapter": 11, "verse": 28, "text": "تعالوا إلي يا جميع المتعبين والثقيلي الأحمال، وأنا أريحكم." },
+    { "book": "John", "chapter": 3, "verse": 16, "text": "لأنه هكذا أحب الله العالم حتى بذل ابنه الوحيد، لكي لا يهلك كل من يؤمن به، بل تكون له الحياة الأبدية." },
+    { "book": "John", "chapter": 14, "verse": 6, "text": "أنا هو الطريق والحق والحياة. ليس أحد يأتي إلى الآب إلا بي." },
+    { "book": "Acts", "chapter": 4, "verse": 12, "text": "وليس بأحد غيره الخلاص. لأن ليس اسم آخر تحت السماء قد أعطي بين الناس به ينبغي أن نخلص." },
+    { "book": "Acts", "chapter": 16, "verse": 31, "text": "آمن بالرب يسوع المسيح فتخلص أنت وأهل بيتك." },
+    { "book": "Romans", "chapter": 3, "verse": 23, "text": "لأن الجميع أخطأوا وأعوزهم مجد الله." },
+    { "book": "Romans", "chapter": 5, "verse": 8, "text": "ولكن الله يبين محبته لنا، لأنه ونحن بعد خطاة مات المسيح لأجلنا." },
+    { "book": "Romans", "chapter": 6, "verse": 23, "text": "لأن أجرة الخطية هي موت، وأما هبة الله فهي حياة أبدية بالمسيح يسوع ربنا." },
+    { "book": "1 Corinthians", "chapter": 13, "verse": 13, "text": "أما الآن فيثبت الإيمان والرجاء والمحبة، هذه الثلاثة. ولكن أعظمهن المحبة." },
+    { "book": "Ephesians", "chapter": 2, "verse": 8, "text": "لأنكم بالنعمة مخلصون، بالإيمان، وذلك ليس منكم. هو عطية الله." },
+    { "book": "Philippians", "chapter": 4, "verse": 13, "text": "أستطيع كل شيء في المسيح الذي يقويني." },
+    { "book": "2 Timothy", "chapter": 3, "verse": 16, "text": "كل الكتاب هو موحى به من الله، ونافع للتعليم والتوبيخ، للتقويم والتأديب الذي في البر." },
+    { "book": "Hebrews", "chapter": 11, "verse": 1, "text": "وأما الإيمان فهو الثقة بما يرجى وإيقان بأمور لا ترى." }
+  ]
+}
