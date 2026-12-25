@@ -10,6 +10,15 @@ import {
   systemPrompt,
 } from './prompt';
 
+interface GeminiResponse {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: string }> };
+    finishReason?: string;
+  }>;
+  promptFeedback?: { blockReason?: string };
+}
+
+/** REST `generateContent` translator using the official Gemini API shape. */
 export class GeminiTranslator implements TranslatorProvider {
   readonly name = 'gemini';
 
@@ -27,49 +36,50 @@ export class GeminiTranslator implements TranslatorProvider {
     const text = input.text.trim();
     if (!text) throw new Error('Cannot translate empty text');
 
-    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-      { role: 'system', content: systemPrompt(input.dialect) },
-    ];
+    // All system instructions are concatenated into `systemInstruction`.
+    const systemParts: string[] = [systemPrompt(input.dialect)];
 
     const language = languageLabel(input.language);
     if (language) {
-      messages.push({
-        role: 'system',
-        content: `The speaker’s utterance is in ${language}. Translate from ${language} into Arabic.`,
-      });
+      systemParts.push(`The speaker’s utterance is in ${language}. Translate from ${language} into Arabic.`);
     }
 
     if (this.cfg.scripture) {
       const recentSources = input.context.slice(-2).map((pair) => pair.source);
       const guidance = buildScriptureGuidance([text, ...recentSources], this.cfg.scripture);
       const guidanceMessage = scriptureGuidanceMessage(guidance);
-      if (guidanceMessage) messages.push({ role: 'system', content: guidanceMessage });
+      if (guidanceMessage) systemParts.push(guidanceMessage);
     }
 
     const glossaryMessage = glossaryGuidanceMessage(input.glossary);
-    if (glossaryMessage) messages.push({ role: 'system', content: glossaryMessage });
+    if (glossaryMessage) systemParts.push(glossaryMessage);
 
+    // Recent source→Arabic turns give the model terminology and pronoun context.
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
     for (const pair of input.context.slice(-4)) {
-      messages.push({ role: 'user', content: pair.source });
-      messages.push({ role: 'assistant', content: pair.arabic });
+      contents.push({ role: 'user', parts: [{ text: pair.source }] });
+      contents.push({ role: 'model', parts: [{ text: pair.arabic }] });
     }
+    contents.push({ role: 'user', parts: [{ text }] });
 
-    messages.push({ role: 'user', content: text });
+    const base = (this.cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+    const url = joinUrl(base, `/models/${encodeURIComponent(this.cfg.model)}:generateContent`);
 
     const res = await fetchWithTimeout(
-      joinUrl(this.cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta', '/v1beta/models/gemini-2.5-flash:generateContent'),
+      url,
       {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${this.cfg.apiKey}`,
+          'x-goog-api-key': this.cfg.apiKey ?? '',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          prompt: messages.map((m) => m.content).join('\n'),
-          generation_config: {
+          systemInstruction: { parts: [{ text: systemParts.join('\n\n') }] },
+          contents,
+          generationConfig: {
             temperature: 0.2,
-            max_output_tokens: 512,
-            top_p: 0.9,
+            maxOutputTokens: 512,
+            topP: 0.9,
           },
         }),
       },
@@ -78,16 +88,26 @@ export class GeminiTranslator implements TranslatorProvider {
     );
     await assertOk(res, 'Gemini translation');
 
-    let body: { candidates?: Array<{ content: string }> };
+    let body: GeminiResponse;
     try {
-      body = (await res.json()) as typeof body;
+      body = (await res.json()) as GeminiResponse;
     } catch (err) {
       throw new Error(`Gemini translation returned invalid JSON: ${toError(err).message}`);
     }
 
-    const raw = body?.candidates?.[0]?.content;
-    const arabic = typeof raw === 'string' ? cleanModelOutput(raw) : '';
-    if (!arabic) throw new Error('Gemini translation returned an empty response');
+    if (body.promptFeedback?.blockReason) {
+      throw new Error(`Gemini translation was blocked (${body.promptFeedback.blockReason})`);
+    }
+
+    const candidate = body.candidates?.[0];
+    const raw = (candidate?.content?.parts ?? [])
+      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .join('');
+    const arabic = cleanModelOutput(raw);
+    if (!arabic) {
+      const reason = candidate?.finishReason ? ` (finishReason: ${candidate.finishReason})` : '';
+      throw new Error(`Gemini translation returned an empty response${reason}`);
+    }
     return { arabic };
   }
 }
