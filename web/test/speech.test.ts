@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   languageCodeForRecognition,
   pickArabicVoice,
@@ -7,12 +7,35 @@ import {
 } from '../src/lib/speech';
 
 describe('speech language helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('maps source languages to BCP-47 recognition languages', () => {
     expect(recognitionLangForSource('en')).toBe('en-US');
     expect(recognitionLangForSource('de')).toBe('de-DE');
     expect(recognitionLangForSource('he')).toBe('he-IL');
     expect(recognitionLangForSource('fr')).toBe('fr-FR');
     expect(recognitionLangForSource('auto')).toMatch(/^[a-z]{2}-[A-Z]{2}$/);
+  });
+
+  it('auto mode always yields a region-qualified recognition tag', () => {
+    vi.stubGlobal('navigator', { language: 'he' });
+    expect(recognitionLangForSource('auto')).toBe('he-IL');
+    vi.stubGlobal('navigator', { language: 'en' });
+    expect(recognitionLangForSource('auto')).toBe('en-US');
+    vi.stubGlobal('navigator', { language: 'fr' });
+    expect(recognitionLangForSource('auto')).toBe('fr-FR');
+    vi.stubGlobal('navigator', { language: 'de' });
+    expect(recognitionLangForSource('auto')).toBe('de-DE');
+    vi.stubGlobal('navigator', { language: 'en-GB' });
+    expect(recognitionLangForSource('auto')).toBe('en-GB');
+    vi.stubGlobal('navigator', { language: 'en_us' });
+    expect(recognitionLangForSource('auto')).toBe('en-us');
+    vi.stubGlobal('navigator', { language: 'es-ES' });
+    expect(recognitionLangForSource('auto')).toBe('en-US');
+    vi.stubGlobal('navigator', { language: '' });
+    expect(recognitionLangForSource('auto')).toBe('en-US');
   });
 
   it('maps BCP-47 recognition codes back to source language codes', () => {

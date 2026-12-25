@@ -9,12 +9,25 @@ const RECOGNITION_LANG: Record<Exclude<SourceLang, 'auto'>, string> = {
   fr: 'fr-FR',
 };
 
+const SUPPORTED_PREFIXES: Record<string, Exclude<SourceLang, 'auto'>> = {
+  en: 'en',
+  de: 'de',
+  he: 'he',
+  fr: 'fr',
+};
+
 export function recognitionLangForSource(sourceLang: SourceLang): string {
   if (sourceLang !== 'auto') return RECOGNITION_LANG[sourceLang];
-  const nav = typeof navigator !== 'undefined' && typeof navigator.language === 'string' ? navigator.language : '';
-  const prefix = nav.split('-')[0]?.toLowerCase() ?? '';
-  if (prefix === 'en' || prefix === 'de' || prefix === 'he' || prefix === 'fr') return nav;
-  return 'en-US';
+  const nav =
+    typeof navigator !== 'undefined' && typeof navigator.language === 'string'
+      ? navigator.language.replace(/_/g, '-')
+      : '';
+  const [head, ...rest] = nav.split('-');
+  const code = head ? SUPPORTED_PREFIXES[head.toLowerCase()] : undefined;
+  if (!code) return RECOGNITION_LANG.en;
+  // Edge returns a "network" error for region-less tags such as "he" or "en",
+  // so always send a region-qualified tag (e.g. "he-IL") to SpeechRecognition.
+  return rest.length > 0 && rest[0] ? nav : RECOGNITION_LANG[code];
 }
 
 /** Maps a BCP-47 recognition language (en-US, de-DE…) to a supported source code. */
