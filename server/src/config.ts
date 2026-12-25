@@ -1,0 +1,92 @@
+import { z } from 'zod';
+import { SOURCE_LANG_CODES, TARGET_DIALECT_IDS } from '@assembly/shared';
+
+/** Thrown when environment configuration is invalid. Message is safe to show to operators. */
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+const emptyToUndefined = (v: unknown): unknown =>
+  typeof v === 'string' && v.trim() === '' ? undefined : v;
+
+const optionalKey = z.preprocess(emptyToUndefined, z.string().min(1).optional());
+const optionalStr = z.preprocess(emptyToUndefined, z.string().min(1).optional());
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(0).max(65535).default(8080),
+  HOST: z.string().min(1).default('0.0.0.0'),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info'),
+  /** Comma-separated browser origins allowed to call the API and open WebSockets. Use * to allow any. */
+  ALLOWED_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173'),
+
+  /** auto = use a real provider when its key exists, otherwise the demo mock. mock = force demo. live = require real keys. */
+  PROVIDER_MODE: z.enum(['auto', 'mock', 'live']).default('auto'),
+  STT_PROVIDER: z.enum(['auto', 'mock', 'openai', 'deepgram']).default('auto'),
+  MT_PROVIDER: z.enum(['auto', 'mock', 'openai']).default('auto'),
+  TTS_PROVIDER: z.enum(['auto', 'mock', 'openai', 'elevenlabs']).default('auto'),
+
+  OPENAI_API_KEY: optionalKey,
+  OPENAI_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().default('https://api.openai.com/v1')),
+  OPENAI_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('whisper-1')),
+  /** Optional custom Whisper prompt; when unset, per-language Bible vocabulary hints are used. */
+  OPENAI_STT_PROMPT: optionalStr,
+  /** JSON file with additional Van Dyke verses ({ verses: [{ book, chapter, verse, text }] }). */
+  VAN_DYKE_DATA_PATH: optionalStr,
+  OPENAI_MT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gpt-4o-mini')),
+  OPENAI_TTS_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gpt-4o-mini-tts')),
+  OPENAI_TTS_VOICE: z.preprocess(emptyToUndefined, z.string().min(1).default('alloy')),
+  /** Max characters sent to TTS per caption (guards against runaway cost). */
+  TTS_MAX_CHARS: z.coerce.number().int().min(50).max(5000).default(600),
+
+  DEEPGRAM_API_KEY: optionalKey,
+  DEEPGRAM_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('nova-2')),
+
+  ELEVENLABS_API_KEY: optionalKey,
+  ELEVENLABS_VOICE_ID: optionalStr,
+  ELEVENLABS_TTS_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('eleven_flash_v2_5')),
+
+  /** When set, hosts must present a Firebase ID token when creating a session. */
+  FIREBASE_PROJECT_ID: optionalStr,
+
+  MAX_ROOMS: z.coerce.number().int().min(1).max(100_000).default(200),
+  MAX_LISTENERS_PER_ROOM: z.coerce.number().int().min(1).max(100_000).default(500),
+  ROOM_TTL_MINUTES: z.coerce.number().int().min(5).max(720).default(180),
+  HOST_GRACE_SECONDS: z.coerce.number().int().min(5).max(300).default(45),
+  /** If more captions than this are waiting for TTS, new segments skip TTS to stay live. */
+  PIPELINE_MAX_BACKLOG: z.coerce.number().int().min(0).max(20).default(3),
+  MAX_WS_PAYLOAD_BYTES: z.coerce.number().int().min(1024).max(1024 * 1024).default(64 * 1024),
+  MAX_JSON_BYTES: z.coerce.number().int().min(256).max(256 * 1024).default(16 * 1024),
+  SESSION_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(12),
+  /** Upstream LLM/TTS request timeout in milliseconds. */
+  PROVIDER_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120_000).default(20_000),
+});
+
+export type Config = z.infer<typeof envSchema> & {
+  allowedOrigins: string[];
+  /** Parsed list of source languages; validated so typos fail fast. */
+  sourceLangCodes: readonly string[];
+  dialectIds: readonly string[];
+};
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('\n');
+    throw new ConfigError(`Invalid environment configuration:\n${details}`);
+  }
+  const cfg = parsed.data;
+  return {
+    ...cfg,
+    allowedOrigins: cfg.ALLOWED_ORIGINS.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    sourceLangCodes: SOURCE_LANG_CODES,
+    dialectIds: TARGET_DIALECT_IDS,
+  };
+}

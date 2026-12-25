@@ -1,0 +1,535 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import WebSocket from 'ws';
+import {
+  AUDIO_OUT_SAMPLE_RATE,
+  WS_CLOSE,
+  type CaptionEvent,
+  type CreateSessionResponse,
+  type GlossaryEntry,
+  type ListenerMode,
+  type RoomEndedEvent,
+  type RoomStateEvent,
+  type ServerEvent,
+  type SessionInfo,
+  type SessionSettings,
+} from '@assembly/shared';
+import type { Logger } from '../logger';
+import type { Providers } from '../providers/types';
+import { toError } from '../providers/http';
+import { TranslationPipeline } from '../pipeline/TranslationPipeline';
+import { generateUniqueRoomCode } from './codes';
+
+export interface RoomManagerDeps {
+  providers: Providers;
+  demoMode: boolean;
+  maxRooms: number;
+  maxListenersPerRoom: number;
+  roomTtlMs: number;
+  hostGraceMs: number;
+  maxBacklog: number;
+  logger: Logger;
+}
+
+interface ListenerEntry {
+  id: string;
+  ws: WebSocket;
+  mode: ListenerMode;
+  joinedAt: number;
+}
+
+interface Room {
+  code: string;
+  hostToken: string;
+  createdAt: number;
+  expiresAt: number;
+  settings: SessionSettings;
+  glossary: GlossaryEntry[];
+  hostName: string | null;
+  host: WebSocket | null;
+  hostDisconnectedAt: number | null;
+  hostTimer: NodeJS.Timeout | null;
+  listeners: Map<string, ListenerEntry>;
+  pipeline: TranslationPipeline | null;
+  history: CaptionEvent[];
+  lastCaptionId: number;
+}
+
+interface EndedRoom {
+  endedAt: number;
+  info: SessionInfo;
+}
+
+export class RoomCapacityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RoomCapacityError';
+  }
+}
+
+const MAX_HISTORY = 30;
+/** Raw PCM chunk size on the wire (~85 ms at 24 kHz). */
+const AUDIO_CHUNK_BYTES = 4096;
+/** If a listener's socket queue exceeds this, drop new audio instead of buffering without bound. */
+const MAX_BUFFERED_BYTES = 256 * 1024;
+const ENDED_TOMBSTONE_MS = 5 * 60_000;
+const SWEEP_INTERVAL_MS = 30_000;
+
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) return false;
+  return timingSafeEqual(ab, bb);
+}
+
+/**
+ * Owns live rooms and their lifecycle. All realtime audio flows through this
+ * process' WebSockets — Firestore only ever sees session metadata.
+ *
+ * State is in-memory: run ONE Cloud Run instance per relay deployment
+ * (max-instances=1) or move room state / audio fan-out to an SFU such as
+ * LiveKit when you need horizontal scale. See README "Scaling".
+ */
+export class RoomManager {
+  private readonly rooms = new Map<string, Room>();
+  private readonly ended = new Map<string, EndedRoom>();
+  private readonly now: () => number;
+  private readonly sweepTimer: NodeJS.Timeout;
+
+  private audioDroppedFrames = 0;
+
+  constructor(private readonly deps: RoomManagerDeps) {
+    this.now = Date.now;
+    this.sweepTimer = setInterval(() => this.sweep(), SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref?.();
+  }
+
+  /** Creates a live room and returns its code plus the secret host token. */
+  createRoom(settings: SessionSettings, hostName: string | null, glossary: GlossaryEntry[] = []): CreateSessionResponse {
+    if (this.rooms.size >= this.deps.maxRooms) {
+      throw new RoomCapacityError('The relay is at capacity; please try again shortly.');
+    }
+    const code = generateUniqueRoomCode((c) => this.rooms.has(c) || this.ended.has(c));
+    const createdAt = this.now();
+    const expiresAt = createdAt + this.deps.roomTtlMs;
+    const room: Room = {
+      code,
+      hostToken: randomBytes(32).toString('base64url'),
+      createdAt,
+      expiresAt,
+      settings: { ...settings },
+      glossary: glossary.map((entry) => ({ ...entry })),
+      hostName,
+      host: null,
+      hostDisconnectedAt: null,
+      hostTimer: null,
+      listeners: new Map(),
+      pipeline: null,
+      history: [],
+      lastCaptionId: 0,
+    };
+    this.rooms.set(code, room);
+    this.deps.logger.info('Room created', {
+      code,
+      sourceLang: settings.sourceLang,
+      dialect: settings.dialect,
+      glossaryEntries: room.glossary.length,
+    });
+    return {
+      code,
+      hostToken: room.hostToken,
+      createdAt,
+      expiresAt,
+      joinPath: `/join?room=${code}`,
+    };
+  }
+
+  getSessionInfo(code: string): SessionInfo {
+    const room = this.rooms.get(code);
+    if (room) {
+      return {
+        code: room.code,
+        status: 'live',
+        settings: { ...room.settings },
+        glossary: room.glossary.map((entry) => ({ ...entry })),
+        hostName: room.hostName,
+        listeners: room.listeners.size,
+        createdAt: room.createdAt,
+        expiresAt: room.expiresAt,
+      };
+    }
+    const ended = this.ended.get(code);
+    if (ended) {
+      return {
+        ...ended.info,
+        ...(ended.info.settings ? { settings: { ...ended.info.settings } } : {}),
+        ...(ended.info.glossary
+          ? { glossary: ended.info.glossary.map((entry) => ({ ...entry })) }
+          : {}),
+      };
+    }
+    return { code, status: 'not_found' };
+  }
+
+  activeRoomCount(): number {
+    return this.rooms.size;
+  }
+
+  listenerCount(code: string): number {
+    return this.rooms.get(code)?.listeners.size ?? 0;
+  }
+
+  // ------------------------------------------------------------------ host
+
+  async joinHost(code: string, token: string, ws: WebSocket, connId: string): Promise<void> {
+    const room = this.rooms.get(code);
+    if (!room) {
+      this.reject(ws, WS_CLOSE.ROOM_NOT_FOUND, 'room_not_found', 'Room not found.');
+      return;
+    }
+    if (!token || !safeEqual(token, room.hostToken)) {
+      this.reject(ws, WS_CLOSE.HOST_AUTH_FAILED, 'host_auth_failed', 'Invalid host token.');
+      return;
+    }
+
+    if (room.host && room.host !== ws) {
+      const previous = room.host;
+      this.send(previous, {
+        type: 'error',
+        code: 'replaced',
+        message: 'This session was opened on another host device.',
+      });
+      try {
+        previous.close(WS_CLOSE.REPLACED, 'replaced');
+      } catch {
+        // socket already closing
+      }
+    }
+
+    const hostWasAbsent = room.host === null;
+    room.host = ws;
+    if (room.hostTimer) {
+      clearTimeout(room.hostTimer);
+      room.hostTimer = null;
+    }
+    room.hostDisconnectedAt = null;
+
+    try {
+      if (!room.pipeline) {
+        const pipeline = this.createPipeline(room);
+        room.pipeline = pipeline;
+        try {
+          await pipeline.start();
+        } catch (err) {
+          room.pipeline = null;
+          await pipeline.stop().catch(() => undefined);
+          throw err;
+        }
+      }
+    } catch (err) {
+      this.deps.logger.error('Failed to start pipeline', { code, message: toError(err).message });
+      this.send(ws, {
+        type: 'error',
+        code: 'pipeline_unavailable',
+        message: 'Translation pipeline could not start. Check server provider configuration.',
+      });
+      return;
+    }
+
+    // The room may have ended while the stream was opening.
+    if (this.rooms.get(code) !== room || room.host !== ws) return;
+
+    this.send(ws, this.roomState(room, 'host'));
+    this.send(ws, { type: 'listener-count', listeners: room.listeners.size });
+    if (hostWasAbsent) {
+      this.broadcast(room, { type: 'status', status: 'live' });
+    }
+    this.deps.logger.info('Host connected', { code, connId, resumed: !hostWasAbsent });
+  }
+
+  private createPipeline(room: Room): TranslationPipeline {
+    return new TranslationPipeline({
+      providers: this.deps.providers,
+      settings: room.settings,
+      glossary: room.glossary,
+      maxBacklog: this.deps.maxBacklog,
+      logger: this.deps.logger,
+      callbacks: {
+        onCaption: (caption) => {
+          room.lastCaptionId = Math.max(room.lastCaptionId, caption.id);
+          room.history.push(caption);
+          if (room.history.length > MAX_HISTORY) room.history.shift();
+          this.broadcast(room, caption);
+        },
+        onAudio: (pcm) => this.broadcastAudio(room, pcm),
+        onError: (error, stage) => {
+          this.send(room.host, {
+            type: 'error',
+            code: `${stage}_error`,
+            message: error.message.slice(0, 300),
+          });
+        },
+        onDropped: (reason, text) => {
+          this.deps.logger.debug('TTS skipped', { code: room.code, reason, chars: text.length });
+        },
+      },
+    });
+  }
+
+  /** Returns true when the frame came from the room's current host socket. */
+  pushHostAudio(code: string, ws: WebSocket, pcm: Int16Array): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws || !room.pipeline) return false;
+    room.pipeline.pushAudio(pcm);
+    return true;
+  }
+
+  updateSettings(code: string, ws: WebSocket, settings: SessionSettings): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws) return false;
+    room.settings = { ...settings };
+    this.broadcast(room, { type: 'settings', settings: { ...settings } });
+    if (room.pipeline) {
+      void room.pipeline.setSettings(settings).catch((err) => {
+        this.deps.logger.warn('Failed to apply settings to pipeline', {
+          code,
+          message: toError(err).message,
+        });
+      });
+    }
+    this.deps.logger.info('Room settings updated', { code, ...settings });
+    return true;
+  }
+
+  updateGlossary(code: string, ws: WebSocket, glossary: GlossaryEntry[]): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws) return false;
+    room.glossary = glossary.map((entry) => ({ ...entry }));
+    this.broadcast(room, { type: 'glossary', glossary: room.glossary.map((entry) => ({ ...entry })) });
+    room.pipeline?.setGlossary(room.glossary);
+    this.deps.logger.info('Room glossary updated', { code, entries: room.glossary.length });
+    return true;
+  }
+
+  // -------------------------------------------------------------- listeners
+
+  joinListener(code: string, mode: ListenerMode, ws: WebSocket, connId: string): boolean {
+    const room = this.rooms.get(code);
+    if (!room) {
+      const ended = this.ended.get(code);
+      if (ended) this.reject(ws, WS_CLOSE.ROOM_ENDED, 'room_ended', 'This session has ended.');
+      else this.reject(ws, WS_CLOSE.ROOM_NOT_FOUND, 'room_not_found', 'Room not found.');
+      return false;
+    }
+    if (room.listeners.size >= this.deps.maxListenersPerRoom) {
+      this.reject(ws, WS_CLOSE.ROOM_FULL, 'room_full', 'This session is full.');
+      return false;
+    }
+    room.listeners.set(connId, { id: connId, ws, mode, joinedAt: this.now() });
+    this.send(ws, this.roomState(room, 'listener'));
+    this.notifyListenerCount(room);
+    this.deps.logger.info('Listener joined', { code, connId, mode });
+    return true;
+  }
+
+  /** Returns the connection id if the socket still belongs to this room. */
+  listenerIdFor(code: string, ws: WebSocket): string | null {
+    const room = this.rooms.get(code);
+    if (!room) return null;
+    for (const entry of room.listeners.values()) {
+      if (entry.ws === ws) return entry.id;
+    }
+    return null;
+  }
+
+  setListenerMode(code: string, ws: WebSocket, mode: ListenerMode): boolean {
+    const room = this.rooms.get(code);
+    if (!room) return false;
+    for (const entry of room.listeners.values()) {
+      if (entry.ws === ws) {
+        entry.mode = mode;
+        this.send(ws, { type: 'mode-ack', mode });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  onListenerClose(code: string, connId: string): void {
+    const room = this.rooms.get(code);
+    if (!room) return;
+    if (room.listeners.delete(connId)) this.notifyListenerCount(room);
+  }
+
+  // --------------------------------------------------------------- lifecycle
+
+  onHostClose(code: string, ws: WebSocket): void {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws) return;
+    room.host = null;
+    room.hostDisconnectedAt = this.now();
+    const graceSeconds = Math.max(1, Math.round(this.deps.hostGraceMs / 1000));
+    this.broadcast(room, { type: 'status', status: 'host-disconnected', graceSeconds });
+    this.deps.logger.info('Host disconnected; grace timer started', { code, graceSeconds });
+
+    if (room.hostTimer) clearTimeout(room.hostTimer);
+    room.hostTimer = setTimeout(() => {
+      room.hostTimer = null;
+      if (this.rooms.get(code) === room && room.host === null) {
+        this.deps.logger.info('Host grace expired; ending room', { code });
+        void this.endRoom(code, 'host-timeout');
+      }
+    }, this.deps.hostGraceMs);
+    room.hostTimer.unref?.();
+  }
+
+  async endRoom(
+    code: string,
+    reason: RoomEndedEvent['reason'],
+  ): Promise<void> {
+    const room = this.rooms.get(code);
+    if (!room) return;
+
+    if (room.hostTimer) {
+      clearTimeout(room.hostTimer);
+      room.hostTimer = null;
+    }
+    this.rooms.delete(code);
+    this.ended.set(code, {
+      endedAt: this.now(),
+      info: {
+        code,
+        status: 'ended',
+        settings: { ...room.settings },
+        glossary: room.glossary.map((entry) => ({ ...entry })),
+        hostName: room.hostName,
+        listeners: 0,
+        createdAt: room.createdAt,
+        expiresAt: room.expiresAt,
+      },
+    });
+
+    const event: RoomEndedEvent = { type: 'room-ended', reason };
+    this.send(room.host, event);
+    for (const listener of room.listeners.values()) {
+      this.send(listener.ws, event);
+      try {
+        listener.ws.close(WS_CLOSE.ROOM_ENDED, 'ended');
+      } catch {
+        // ignore
+      }
+    }
+    room.listeners.clear();
+    if (room.host) {
+      try {
+        room.host.close(1000, 'ended');
+      } catch {
+        // ignore
+      }
+    }
+
+    const pipeline = room.pipeline;
+    room.pipeline = null;
+    if (pipeline) await pipeline.stop().catch(() => undefined);
+
+    this.deps.logger.info('Room ended', { code, reason });
+  }
+
+  private sweep(): void {
+    const now = this.now();
+    for (const room of [...this.rooms.values()]) {
+      if (room.expiresAt <= now) void this.endRoom(room.code, 'expired');
+    }
+    for (const [code, entry] of this.ended) {
+      if (now - entry.endedAt > ENDED_TOMBSTONE_MS) this.ended.delete(code);
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    clearInterval(this.sweepTimer);
+    for (const code of [...this.rooms.keys()]) {
+      await this.endRoom(code, 'server-shutdown');
+    }
+  }
+
+  // ----------------------------------------------------------------- fan-out
+
+  private roomState(room: Room, role: 'host' | 'listener'): RoomStateEvent {
+    return {
+      type: 'room-state',
+      code: room.code,
+      role,
+      settings: { ...room.settings },
+      status: room.host ? 'live' : 'host-disconnected',
+      listeners: room.listeners.size,
+      startedAt: room.createdAt,
+      expiresAt: room.expiresAt,
+      audio: {
+        sampleRate: this.deps.providers.tts.sampleRate || AUDIO_OUT_SAMPLE_RATE,
+        channels: 1,
+        encoding: 'pcm_s16le',
+      },
+      history: room.history.slice(-MAX_HISTORY),
+      glossary: room.glossary.map((entry) => ({ ...entry })),
+      demoMode: this.deps.demoMode,
+      hostName: room.hostName,
+    };
+  }
+
+  private broadcast(room: Room, event: ServerEvent): void {
+    this.send(room.host, event);
+    for (const listener of room.listeners.values()) this.send(listener.ws, event);
+  }
+
+  private broadcastAudio(room: Room, pcm: Int16Array): void {
+    if (room.listeners.size === 0) return;
+    const bytes = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    for (const listener of room.listeners.values()) {
+      if (listener.mode === 'captions_only') continue;
+      const ws = listener.ws;
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+        this.audioDroppedFrames += 1;
+        continue;
+      }
+      for (let offset = 0; offset < bytes.length; offset += AUDIO_CHUNK_BYTES) {
+        if (ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+          this.audioDroppedFrames += 1;
+          break;
+        }
+        const end = Math.min(offset + AUDIO_CHUNK_BYTES, bytes.length);
+        ws.send(bytes.subarray(offset, end), { binary: true });
+      }
+    }
+  }
+
+  private notifyListenerCount(room: Room): void {
+    this.send(room.host, { type: 'listener-count', listeners: room.listeners.size });
+  }
+
+  private send(ws: WebSocket | null | undefined, event: ServerEvent): void {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify(event));
+    } catch (err) {
+      this.deps.logger.debug('WebSocket send failed', { message: toError(err).message });
+    }
+  }
+
+  private reject(ws: WebSocket, closeCode: number, code: string, message: string): void {
+    this.send(ws, { type: 'error', code, message });
+    try {
+      ws.close(closeCode, code);
+    } catch {
+      // ignore
+    }
+  }
+
+  /** Diagnostics for tests. */
+  getDiagnostics(): { rooms: number; ended: number; audioDroppedFrames: number } {
+    return { rooms: this.rooms.size, ended: this.ended.size, audioDroppedFrames: this.audioDroppedFrames };
+  }
+}
+
+export function newConnectionId(): string {
+  return randomUUID();
+}
