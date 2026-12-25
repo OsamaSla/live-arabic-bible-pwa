@@ -283,6 +283,14 @@ export class RoomManager {
     return true;
   }
 
+  /** Returns true when the text came from the room's current host connection. */
+  pushHostTranscript(code: string, text: string, language?: string): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host === null || !room.pipeline) return false;
+    room.pipeline.pushTranscript(text, language);
+    return true;
+  }
+
   updateSettings(code: string, ws: WebSocket, settings: SessionSettings): boolean {
     const room = this.rooms.get(code);
     if (!room || room.host !== ws) return false;
@@ -472,6 +480,10 @@ export class RoomManager {
       glossary: room.glossary.map((entry) => ({ ...entry })),
       demoMode: this.deps.demoMode,
       hostName: room.hostName,
+      /** True when the host's speech is recognised in the browser (Web Speech API), not on the relay. */
+      clientStt: this.deps.providers.stt.name === 'browser',
+      /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */
+      clientTts: this.deps.providers.tts.name === 'browser',
     };
   }
 

@@ -234,6 +234,10 @@ export interface RoomStateEvent {
   /** Host's custom glossary currently applied to translation. */
   glossary: GlossaryEntry[];
   demoMode: boolean;
+  /** True when the host's speech is recognised in the browser (Web Speech API), not on the relay. */
+  clientStt: boolean;
+  /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */
+  clientTts: boolean;
   hostName?: string | null;
 }
 
@@ -291,6 +295,11 @@ export type ServerEvent =
 export type HostCommand =
   | { type: 'update-settings'; settings: SessionSettings }
   | { type: 'update-glossary'; glossary: GlossaryEntry[] }
+  /**
+   * Final transcript segment produced by the host browser's Web Speech API
+   * (used when the relay's STT stage is `browser`). Ignored by other STT modes.
+   */
+  | { type: 'transcript'; text: string; language?: string }
   | { type: 'end-session' };
 
 /** Listener → server control messages. */

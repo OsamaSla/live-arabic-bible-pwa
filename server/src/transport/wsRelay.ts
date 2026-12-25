@@ -184,6 +184,8 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
           if (!rooms.updateGlossary(code, ws, cmd.glossary)) {
             sendError(ws, 'not_host', 'This connection is not the active host of the room.');
           }
+        } else if (cmd.type === 'transcript') {
+          rooms.pushHostTranscript(code, cmd.text, cmd.language);
         } else if (cmd.type === 'end-session') {
           void rooms.endRoom(code, 'host-ended');
         }

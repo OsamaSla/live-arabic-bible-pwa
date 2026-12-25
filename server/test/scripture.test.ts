@@ -10,7 +10,7 @@ import {
   verseKey,
   versesForReferences,
 } from '../src/scripture/vanDyke';
-import { glossaryGuidanceMessage, scriptureGuidanceMessage } from '../src/providers/mt/openai';
+import { glossaryGuidanceMessage, scriptureGuidanceMessage } from '../src/providers/mt/prompt';
 import { DEMO_PHRASES } from '../src/providers/mock-data';
 
 const corpus = loadScriptureCorpus();

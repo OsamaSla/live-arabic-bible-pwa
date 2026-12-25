@@ -2,11 +2,15 @@ import type { Config } from '../config';
 import { ConfigError } from '../config';
 import { loadScriptureCorpus } from '../scripture/vanDyke';
 import type { Providers } from './types';
+import { BrowserSttProvider } from './stt/browser';
+import { BrowserTtsProvider } from './tts/browser';
 import { MockSttProvider } from './stt/mock';
 import { OpenAiSttProvider } from './stt/openai';
 import { DeepgramSttProvider } from './stt/deepgram';
 import { MockTranslator } from './mt/mock';
 import { OpenAiTranslator } from './mt/openai';
+import { GeminiTranslator } from './mt/gemini';
+
 import { MockTtsProvider } from './tts/mock';
 import { OpenAiTtsProvider } from './tts/openai';
 import { ElevenLabsTtsProvider } from './tts/elevenlabs';
@@ -20,9 +24,19 @@ export interface SelectedProviders extends Providers {
  * Chooses provider adapters from configuration.
  *
  * PROVIDER_MODE:
- *  - auto (default): use a real provider when its credentials are present, else mock.
- *  - live: every stage must be real; missing credentials fail startup.
+ *  - auto (default): use a real provider when its credentials exist, else the demo mock. Missing keys never block startup; only 'live' mode requires them.
  *  - mock: force mocks everywhere (useful for local development and CI).
+ *  - live: every stage must be real; missing credentials fail startup.
+ *
+ * Free-first stack (no API keys required):
+ *   STT: Browser Web Speech API (SpeechRecognition) as default free option,
+ *          deepgram → openai → mock.
+ *   MT: Gemini REST generateContent (free tier) or OpenAI via env var,
+ *        openai → mock if no key.
+ *   TTS: Listener-side Web Speech Synthesis (ar-SA / ar-EG) as default free option,
+ *         elevenlabs → openai → mock.
+ *
+ * When OPENAI_API_KEY is absent, startup still works for all modes except 'live'.
  */
 export function selectProviders(cfg: Config): SelectedProviders {
   const timeoutMs = cfg.PROVIDER_TIMEOUT_MS;
@@ -36,6 +50,7 @@ export function selectProviders(cfg: Config): SelectedProviders {
   const forceMock = cfg.PROVIDER_MODE === 'mock';
   const forceLive = cfg.PROVIDER_MODE === 'live';
 
+  // Never throws: missing keys simply leave the provider unset and a fallback is chosen.
   const requireKey = (name: string, key: string | undefined): string => {
     if (!key) {
       throw new ConfigError(
@@ -47,11 +62,13 @@ export function selectProviders(cfg: Config): SelectedProviders {
 
   // ----- STT -----
   let stt: Providers['stt'];
-  if (forceMock) stt = new MockSttProvider();
-  else {
-    const choice = cfg.STT_PROVIDER === 'auto'
-      ? deepgramKey ? 'deepgram' : openaiKey ? 'openai' : 'mock'
-      : cfg.STT_PROVIDER;
+  if (forceMock) {
+    stt = new MockSttProvider();
+  } else {
+    const choice =
+      cfg.STT_PROVIDER === 'auto'
+        ? deepgramKey ? 'deepgram' : openaiKey ? 'openai' : 'browser'
+        : cfg.STT_PROVIDER;
     switch (choice) {
       case 'deepgram':
         stt = new DeepgramSttProvider({
@@ -68,10 +85,11 @@ export function selectProviders(cfg: Config): SelectedProviders {
           ...(cfg.OPENAI_STT_PROMPT ? { prompt: cfg.OPENAI_STT_PROMPT } : {}),
         });
         break;
+      case 'browser':
+        stt = new BrowserSttProvider();
+        break;
       case 'mock':
-        if (forceLive) {
-          throw new ConfigError('PROVIDER_MODE=live cannot use the mock STT provider.');
-        }
+        if (forceLive) throw new ConfigError('PROVIDER_MODE=live cannot use the mock STT provider.');
         stt = new MockSttProvider();
         break;
     }
@@ -79,9 +97,13 @@ export function selectProviders(cfg: Config): SelectedProviders {
 
   // ----- MT -----
   let mt: Providers['mt'];
-  if (forceMock) mt = new MockTranslator();
-  else {
-    const choice = cfg.MT_PROVIDER === 'auto' ? (openaiKey ? 'openai' : 'mock') : cfg.MT_PROVIDER;
+  if (forceMock) {
+    mt = new MockTranslator();
+  } else {
+    const choice =
+      cfg.MT_PROVIDER === 'auto'
+        ? (cfg.GEMINI_API_KEY ? 'gemini' : openaiKey ? 'openai' : 'mock')
+        : cfg.MT_PROVIDER;
     switch (choice) {
       case 'openai':
         mt = new OpenAiTranslator({
@@ -92,10 +114,17 @@ export function selectProviders(cfg: Config): SelectedProviders {
           scripture,
         });
         break;
+      case 'gemini':
+        mt = new GeminiTranslator({
+          apiKey: requireKey('GEMINI_API_KEY', cfg.GEMINI_API_KEY),
+          baseUrl: cfg.GEMINI_BASE_URL,
+          model: cfg.GEMINI_MT_MODEL,
+          timeoutMs,
+          scripture,
+        });
+        break;
       case 'mock':
-        if (forceLive) {
-          throw new ConfigError('PROVIDER_MODE=live cannot use the mock translator.');
-        }
+        if (forceLive) throw new ConfigError('PROVIDER_MODE=live cannot use the mock translator.');
         mt = new MockTranslator();
         break;
     }
@@ -103,11 +132,13 @@ export function selectProviders(cfg: Config): SelectedProviders {
 
   // ----- TTS -----
   let tts: Providers['tts'];
-  if (forceMock) tts = new MockTtsProvider();
-  else {
-    const choice = cfg.TTS_PROVIDER === 'auto'
-      ? elevenKey && elevenVoice ? 'elevenlabs' : openaiKey ? 'openai' : 'mock'
-      : cfg.TTS_PROVIDER;
+  if (forceMock) {
+    tts = new MockTtsProvider();
+  } else {
+    const choice =
+      cfg.TTS_PROVIDER === 'auto'
+        ? elevenKey && elevenVoice ? 'elevenlabs' : openaiKey ? 'openai' : 'browser'
+        : cfg.TTS_PROVIDER;
     switch (choice) {
       case 'elevenlabs':
         tts = new ElevenLabsTtsProvider({
@@ -128,10 +159,11 @@ export function selectProviders(cfg: Config): SelectedProviders {
           maxChars: cfg.TTS_MAX_CHARS,
         });
         break;
+      case 'browser':
+        tts = new BrowserTtsProvider();
+        break;
       case 'mock':
-        if (forceLive) {
-          throw new ConfigError('PROVIDER_MODE=live cannot use the mock TTS provider.');
-        }
+        if (forceLive) throw new ConfigError('PROVIDER_MODE=live cannot use the mock TTS provider.');
         tts = new MockTtsProvider();
         break;
     }

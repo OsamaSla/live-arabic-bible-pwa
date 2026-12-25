@@ -59,6 +59,11 @@ export class TranslationPipeline {
   private readonly now: () => number;
   private readonly logger?: Logger;
   private readonly abort = new AbortController();
+  /** True when STT runs in the host browser (Web Speech API); no server STT stream. */
+  private readonly clientSTT: boolean;
+  /** True when TTS runs in the listener browser (Web Speech Synthesis); no server TTS. */
+  private readonly clientTTS: boolean;
+  private readonly stt: Providers['stt'];
 
   private queue: Array<{ text: string; language?: string }> = [];
   private draining = false;
@@ -85,14 +90,28 @@ export class TranslationPipeline {
     this.glossary = (deps.glossary ?? []).map((entry) => ({ ...entry }));
     this.now = deps.now ?? Date.now;
     this.logger = deps.logger;
+    this.abort = new AbortController();
+    /** True when STT runs in the host browser (Web Speech API); no server STT stream. */
+    this.clientSTT = deps.providers.stt.name === 'browser';
+    /** True when TTS runs in the listener browser (Web Speech Synthesis); no server TTS. */
+    this.clientTTS = deps.providers.tts.name === 'browser';
+    this.stt = deps.providers.stt;
   }
 
   async start(): Promise<void> {
     if (this.closed) throw new Error('Pipeline is closed');
+    if (this.clientSTT) {
+      this.stream = null;
+      return;
+    }
     await this.openStream();
   }
 
   private async openStream(): Promise<void> {
+    if (this.clientSTT) {
+      this.stream = null;
+      return;
+    }
     const generation = ++this.streamGeneration;
     const stream = await this.deps.providers.stt.openStream({
       language: this.settings.sourceLang,
@@ -162,6 +181,8 @@ export class TranslationPipeline {
 
   private handleFinal(rawText: string, language?: string): void {
     if (this.closed) return;
+    // Browser STT mode: transcripts arrive via pushTranscript(), not via a stream.
+    if (this.stt.name === 'browser') return;
     const text = rawText.trim();
     if (!text) return;
     this.stats.segmentsIn += 1;
@@ -170,6 +191,24 @@ export class TranslationPipeline {
       this.stats.queueOverflowDropped += 1;
     }
     this.queue.push(language ? { text, language } : { text });
+    void this.drain();
+  }
+
+  /**
+   * Ingest a final transcript produced by the host browser's Web Speech API.
+   * Mirrors handleFinal() for browser STT mode; transcripts are still ordered
+   * and deduplicated like stream segments.
+   */
+  pushTranscript(text: string, language?: string): void {
+    if (this.closed) return;
+    const clean = text.trim();
+    if (!clean) return;
+    this.stats.segmentsIn += 1;
+    if (this.queue.length >= MAX_QUEUED_SEGMENTS) {
+      this.queue.shift();
+      this.stats.queueOverflowDropped += 1;
+    }
+    this.queue.push(language ? { text: clean, language } : { text: clean });
     void this.drain();
   }
 
@@ -204,7 +243,8 @@ export class TranslationPipeline {
         }
         if (this.closed) break;
 
-        const skipAudio = this.queue.length > this.deps.maxBacklog;
+        const clientTts = this.clientTTS;
+        const skipAudio = clientTts || this.queue.length > this.deps.maxBacklog;
         const caption: CaptionEvent = {
           type: 'caption',
           id: ++this.nextCaptionId,
@@ -222,8 +262,8 @@ export class TranslationPipeline {
 
         if (skipAudio) {
           this.stats.audioSkipped += 1;
-          this.deps.callbacks.onDropped?.('backlog', item.text);
-          this.logger?.warn('TTS skipped to keep latency low', { queued: this.queue.length });
+          if (!this.clientTTS) this.deps.callbacks.onDropped?.('backlog', item.text);
+          if (!this.clientTTS) this.logger?.warn('TTS skipped to keep latency low', { queued: this.queue.length });
           continue;
         }
 

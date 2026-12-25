@@ -25,12 +25,14 @@ const envSchema = z.object({
 
   /** auto = use a real provider when its key exists, otherwise the demo mock. mock = force demo. live = require real keys. */
   PROVIDER_MODE: z.enum(['auto', 'mock', 'live']).default('auto'),
-  STT_PROVIDER: z.enum(['auto', 'mock', 'openai', 'deepgram']).default('auto'),
-  MT_PROVIDER: z.enum(['auto', 'mock', 'openai']).default('auto'),
-  TTS_PROVIDER: z.enum(['auto', 'mock', 'openai', 'elevenlabs']).default('auto'),
+  STT_PROVIDER: z.enum(['auto', 'browser', 'mock', 'openai', 'deepgram']).default('auto'),
+  MT_PROVIDER: z.enum(['auto', 'gemini', 'openai', 'mock']).default('auto'),
+  TTS_PROVIDER: z.enum(['auto', 'browser', 'mock', 'openai', 'elevenlabs']).default('auto'),
 
   OPENAI_API_KEY: optionalKey,
+  GEMINI_API_KEY: optionalKey,
   OPENAI_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().default('https://api.openai.com/v1')),
+  GEMINI_BASE_URL: z.preprocess(emptyToUndefined, z.string().default('https://generativelanguage.googleapis.com/v1beta')),
   OPENAI_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('whisper-1')),
   /** Optional custom Whisper prompt; when unset, per-language Bible vocabulary hints are used. */
   OPENAI_STT_PROMPT: optionalStr,
@@ -51,6 +53,12 @@ const envSchema = z.object({
 
   /** When set, hosts must present a Firebase ID token when creating a session. */
   FIREBASE_PROJECT_ID: optionalStr,
+
+  /** Edge TTS voice name (optional, used when TTS_PROVIDER=edge). */
+  EDGE_VOICE_NAME: optionalStr,
+
+  /** Gemini REST generateContent model used for machine translation. */
+  GEMINI_MT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gemini-2.5-flash')),
 
   MAX_ROOMS: z.coerce.number().int().min(1).max(100_000).default(200),
   MAX_LISTENERS_PER_ROOM: z.coerce.number().int().min(1).max(100_000).default(500),
