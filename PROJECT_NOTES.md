@@ -1,6 +1,6 @@
 # PROJECT NOTES — Live Arabic Translation PWA
 
-Last verified: 2026-12-25, commit 6d568d5 (npm run verify passed on code commit 7212b9b; deploy config added in 6d568d5 without local Docker/gcloud/firebase execution; docs/notes commit follows)
+Last verified: 2026-12-25, commit 8d176b7 (npm run verify passed: lint, typecheck shared+server+web, 36 server + 52 web tests, tsup + Vite/PWA build; deploy config exists without local Docker/gcloud/firebase execution; remote origin added and initial push to github.com/OsamaSla/live-arabic-bible-pwa.git is main = 8d176b7)
 
 ## 1. What this is (product, users, live URLs, repo, external services)
 
@@ -9,7 +9,7 @@ Last verified: 2026-12-25, commit 6d568d5 (npm run verify passed on code commit 
 - Host controls: speaker language auto/en/de/he/fr, dialect msa/gulf/egyptian/levantine/maghrebi, QR + copy join link, live captions, mic meter, wake lock, pause/resume, end session, glossary editor.
 - Listener flow: lobby with session lookup → pick mode → tap "انضم الآن" to unlock audio → live captions/audio → switch modes → ended screen. Captions RTL; Arabic-only UI.
 - Non-goals: no conference scheduling, no recording, no transcript archive, no listener accounts, no video. Lightweight "scan QR, listen in browser" is the intended scope.
-- Status: built and demonstrated locally in mock mode (`PROVIDER_MODE=mock`); **not published** — no GitHub remote, Firebase project, or Cloud Run service exists.
+- Status: built and demonstrated locally in mock mode (`PROVIDER_MODE=mock`); **not published** — no Firebase project or Cloud Run service exists. Remote `origin` added; initial push to `github.com/OsamaSla/live-arabic-bible-pwa.git` done (main = 8d176b7).
 - External services intended (none configured here): OpenAI-compatible STT/MT/TTS, Deepgram STT, ElevenLabs TTS, Firebase Auth + Firestore + Hosting, Cloud Run.
 - Local URLs used in demo: web `http://localhost:5173` (`/`, `/host`, `/join`), relay `http://localhost:8080` (`/healthz`, `/api/config`, `/api/sessions`, `/ws`).
 - Setup, exact deploy commands, provider matrix, scaling/LiveKit trade-offs live in `README.md`; do not duplicate them here.
