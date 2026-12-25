@@ -1,0 +1,21 @@
+# Keep the build context small and never bake local state or secrets into the image.
+.git
+.github
+.firebase
+node_modules
+**/node_modules
+**/dist
+web
+coverage
+**/coverage
+*.log
+.env
+.env.*
+**/.env
+**/.env.*
+.DS_Store
+Thumbs.db
+PROJECT_NOTES.md
+PROJECT_NOTES.html
+Dockerfile
+.dockerignore
