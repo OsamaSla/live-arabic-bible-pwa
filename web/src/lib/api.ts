@@ -1,0 +1,91 @@
+import {
+  apiBaseUrl,
+  wsUrlFromApiBase,
+  type CreateSessionRequest,
+  type CreateSessionResponse,
+  type ListenerMode,
+  type PublicConfig,
+  type SessionInfo,
+} from '@assembly/shared';
+import { apiBase, env } from '../env';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/** Absolute REST base (relay URL or current origin). */
+export function httpBase(): string {
+  if (typeof window === 'undefined') return env.apiUrl;
+  return apiBaseUrl(apiBase(), { origin: window.location.origin });
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (init.body) headers['Content-Type'] = 'application/json';
+  if (init.headers) Object.assign(headers, init.headers as Record<string, string>);
+
+  let res: Response;
+  try {
+    res = await fetch(`${httpBase()}${path}`, { ...init, headers });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError(0, 'network', 'تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.');
+  }
+
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    // Non-JSON body (proxy error page, etc.) — handled by !res.ok below.
+  }
+
+  if (!res.ok) {
+    const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiError(res.status, err?.code ?? `http_${res.status}`, err?.message ?? `HTTP ${res.status}`);
+  }
+  return body as T;
+}
+
+export function fetchPublicConfig(signal?: AbortSignal): Promise<PublicConfig> {
+  return request<PublicConfig>('/api/config', signal ? { signal } : {});
+}
+
+export function fetchSessionInfo(code: string, signal?: AbortSignal): Promise<SessionInfo> {
+  return request<SessionInfo>(`/api/sessions/${encodeURIComponent(code)}`, signal ? { signal } : {});
+}
+
+export function createSession(
+  body: CreateSessionRequest,
+  idToken?: string | null,
+): Promise<CreateSessionResponse> {
+  return request<CreateSessionResponse>('/api/sessions', {
+    method: 'POST',
+    body: JSON.stringify(body),
+    ...(idToken ? { headers: { Authorization: `Bearer ${idToken}` } } : {}),
+  });
+}
+
+export interface WsTarget {
+  room: string;
+  role: 'host' | 'listener';
+  token?: string;
+  mode?: ListenerMode;
+}
+
+/** Builds the relay WebSocket URL for a host or listener. */
+export function relayWsUrl(target: WsTarget): string {
+  const loc = typeof window === 'undefined' ? { protocol: 'https:', host: 'localhost' } : window.location;
+  const url = new URL(wsUrlFromApiBase(apiBase(), loc));
+  url.searchParams.set('room', target.room);
+  url.searchParams.set('role', target.role);
+  if (target.token) url.searchParams.set('token', target.token);
+  if (target.mode) url.searchParams.set('mode', target.mode);
+  return url.toString();
+}
