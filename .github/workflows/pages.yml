@@ -37,6 +37,9 @@ jobs:
         env:
           VITE_BASE: /live-arabic-bible-pwa/
 
+      - name: Add SPA fallback (404.html)
+        run: cp web/dist/index.html web/dist/404.html
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
