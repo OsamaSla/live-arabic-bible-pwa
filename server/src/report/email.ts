@@ -63,7 +63,7 @@ export function formatVerseRefs(text: string, rtl: boolean): string {
   );
 }
 
-/** "osama.sla@gmail.com" → "os***@gmail.com" (safe to show in the UI). */
+/** "owner@example.com" → "ow***@example.com" (safe to show in the UI). */
 export function maskEmail(email: string): string {
   const at = email.indexOf('@');
   if (at <= 0) return '***';

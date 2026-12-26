@@ -45,7 +45,7 @@ describe('report email formatting', () => {
   });
 
   it('masks emails and derives audio attachment names from the room code', () => {
-    expect(maskEmail('osama.sla@gmail.com')).toBe('os***@gmail.com');
+    expect(maskEmail('owner@example.com')).toBe('ow***@example.com');
     expect(maskEmail('bad')).toBe('***');
     expect(reportAudioFileName('ABC234', 'audio/webm')).toBe('session-ABC234.webm');
     expect(reportAudioFileName('ABC234', 'audio/ogg')).toBe('session-ABC234.ogg');

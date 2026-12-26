@@ -829,7 +829,7 @@ describe('Session report email', () => {
     try {
       const { base, wsBase } = await startRelay({
         RESEND_API_KEY: 're_test_key',
-        REPORT_TO_EMAIL: 'osama.sla@gmail.com',
+        REPORT_TO_EMAIL: 'owner@example.com',
         RESEND_API_URL: mail.url,
       });
       const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
@@ -855,14 +855,14 @@ describe('Session report email', () => {
       expect(sent.body).toEqual({
         ok: true,
         emailSent: true,
-        emailedTo: 'os***@gmail.com',
+        emailedTo: 'ow***@example.com',
         audioAttached: true,
       });
 
       expect(mail.requests).toHaveLength(1);
       const request = mail.requests[0]!;
       expect(request.headers.authorization).toBe('Bearer re_test_key');
-      expect(request.body.to).toEqual(['osama.sla@gmail.com']);
+      expect(request.body.to).toEqual(['owner@example.com']);
       expect(request.body.subject).toContain(created.code);
       expect(request.body.text).toContain('For God so loved the world');
       expect(request.body.text).toContain('لأنه هكذا أحب الله العالم');
