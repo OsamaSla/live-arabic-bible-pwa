@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { SOURCE_LANGS, TARGET_DIALECTS } from '@assembly/shared';
+import { SOURCE_LANGS } from '@assembly/shared';
 import { RoomCodeForm } from '../components/RoomCodeForm';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { formatVerseRefs } from '../lib/bidi';
@@ -8,7 +8,6 @@ import {
   LANDING_STRINGS,
   MODE_TEXTS,
   detectUiLang,
-  dialectLabelFor,
   persistUiLang,
   sourceLangLabelFor,
   uiLangDir,
@@ -231,22 +230,12 @@ export default function LandingPage() {
         <section className="section container" aria-labelledby="join-title">
           <div className="card join-strip">
             <div className="join-strip-copy">
-              <span className="eyebrow">
-                <IconHeadphones size={15} />
-                {t.joinEyebrow}
-              </span>
               <h2 id="join-title">{t.joinTitle}</h2>
               <p>{t.joinBody}</p>
-              <div className="dialect-row" aria-label={t.dialectsAria}>
-                {TARGET_DIALECTS.map((d) => (
-                  <span key={d.id} className="chip chip-ghost">
-                    {dialectLabelFor(d.id, uiLang)}
-                  </span>
-                ))}
-              </div>
             </div>
             <div className="join-strip-form">
               <RoomCodeForm
+                compact
                 labels={{ label: t.codeFormLabel, button: t.codeFormButton, error: t.codeFormError }}
               />
               <p className="field-hint">{t.joinHint}</p>

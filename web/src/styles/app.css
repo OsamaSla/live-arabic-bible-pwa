@@ -248,8 +248,8 @@ strong {
   justify-content: space-between;
   gap: 12px;
   min-height: var(--topbar-h);
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: 10px;
+  padding-top: calc(env(safe-area-inset-top) + 8px);
+  padding-bottom: 12px;
 }
 
 .topbar-bare {
@@ -277,6 +277,7 @@ strong {
 .brand-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   line-height: 1.25;
 }
 
@@ -1157,6 +1158,10 @@ strong {
 
 /* ---------------------------------------------------------------- landing */
 
+.page-landing {
+  overflow-x: clip;
+}
+
 .hero {
   position: relative;
   display: grid;
@@ -1482,10 +1487,6 @@ strong {
   display: grid;
   gap: 20px;
   overflow: hidden;
-  background:
-    radial-gradient(520px 260px at 100% 0%, rgba(251, 191, 36, 0.1), transparent 65%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0)),
-    var(--surface);
 }
 
 .join-strip-copy {
@@ -1755,10 +1756,24 @@ strong {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   padding-bottom: 10px;
   margin-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+}
+
+.feed-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.feed-mode-chip {
+  padding: 2px 9px;
+  font-size: 0.7rem;
 }
 
 .feed-toolbar-title {
@@ -2297,8 +2312,8 @@ strong {
   gap: 10px;
   padding: 14px;
   border-radius: var(--radius);
-  background: rgba(7, 13, 24, 0.5);
-  border: 1px dashed var(--border-strong);
+  background: rgba(7, 13, 24, 0.42);
+  border: 1px solid var(--border);
   cursor: pointer;
 }
 
@@ -2615,8 +2630,7 @@ strong {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  padding-top: 4px;
 }
 
 .studio-glossary-head {
@@ -2861,8 +2875,7 @@ strong {
 }
 
 .focus-card {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
+  padding-top: 6px;
   color: var(--text-soft);
 }
 
@@ -2947,6 +2960,19 @@ strong {
   font-weight: 700;
 }
 
+.stt-status-pill {
+  white-space: normal;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.stt-inline-code {
+  direction: ltr;
+  unicode-bidi: isolate;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+}
+
 @media (max-width: 600px) {
   .page-landing .topbar,
   .page-join .topbar {
@@ -2958,11 +2984,22 @@ strong {
   .page-join .brand {
     flex: 1 1 auto;
     min-width: 0;
+    max-width: 100%;
   }
 
   .page-landing .brand-text,
   .page-join .brand-text {
     white-space: nowrap;
+  }
+
+  .page-join .brand-text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .page-join .topbar-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
   }
 
   .page-landing .topnav {

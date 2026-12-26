@@ -131,6 +131,45 @@ describe('utterance chunk STT fallback', () => {
     fallback.stop();
   });
 
+  it('manual flush sends even a very short utterance right after speech begins', async () => {
+    const onChunk = vi.fn();
+    const fallback = new ChunkSttFallback({
+      onChunk,
+      segmenter: { endSilenceMs: 900, maxSegmentMs: 15_000, minSpeechMs: 220 },
+    });
+    fallback.start();
+    // Only one 20 ms speech frame: auto-endpoint would ignore it, manual flush must not.
+    fallback.pushFrame(tone(20));
+    expect(fallback.flush()).toBe(true);
+    await flushMicrotasks();
+    expect(onChunk).toHaveBeenCalledTimes(1);
+    fallback.stop();
+  });
+
+  it('reports pending state synchronously on manual flush until upload completes', async () => {
+    let release: (() => void) | null = null;
+    const pendingStates: number[] = [];
+    const fallback = new ChunkSttFallback({
+      onChunk: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      onPendingChange: (pending) => pendingStates.push(pending),
+      segmenter: { endSilenceMs: 5000, maxSegmentMs: 15_000 },
+    });
+    fallback.start();
+    fallback.pushFrame(tone(240));
+    expect(fallback.flush()).toBe(true);
+    // Translating indicator must flip before the upload promise resolves.
+    expect(pendingStates[pendingStates.length - 1]).toBe(1);
+    await flushMicrotasks();
+    expect(release).not.toBeNull();
+    release!();
+    await flushMicrotasks();
+    expect(pendingStates[pendingStates.length - 1]).toBe(0);
+    fallback.stop();
+  });
+
   it('flushes pending speech when paused and does not emit on stop', async () => {
     const onChunk = vi.fn();
     const diagnostics: string[] = [];

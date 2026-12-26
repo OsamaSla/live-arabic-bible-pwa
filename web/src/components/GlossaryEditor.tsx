@@ -96,7 +96,9 @@ export function GlossaryEditor({ entries, onChange, disabled = false, compact = 
             id={`${baseId}-term`}
             className="input"
             type="text"
-            dir="auto"
+            // Empty field defaults to RTL so the Arabic-led placeholder aligns with the
+            // label; once text is typed dir="auto" follows the term's first strong character.
+            dir={term ? 'auto' : 'rtl'}
             maxLength={GLOSSARY_LIMITS.maxTermLength}
             placeholder="مثال: Pastor John"
             value={term}

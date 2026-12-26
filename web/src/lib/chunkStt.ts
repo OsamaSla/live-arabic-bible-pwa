@@ -24,6 +24,8 @@ export interface ChunkSttFallbackOptions {
   onError?: (error: Error) => void;
   /** True while speech is being captured for the pending utterance. */
   onSpeechChange?: (speaking: boolean) => void;
+  /** Number of segments queued or currently uploading (drives Translating state). */
+  onPendingChange?: (pending: number) => void;
   /** Segmenter tuning (tests / callers may override). */
   segmenter?: PcmSpeechSegmenterOptions;
 }
@@ -177,12 +179,14 @@ export class PcmSpeechSegmenter {
     return out;
   }
 
-  /** Finalizes an in-progress utterance (pause / stop). */
+  /** Finalizes an in-progress utterance (pause / manual flush). */
   flush(): Int16Array | null {
     let segment: Int16Array | null = null;
     if (this.inSpeech) {
       const segmentFrames = this.trimmedFrames();
-      if (this.speechCount(this.speechFlags.slice(0, segmentFrames)) * this.frameMs >= this.opts.minSpeechMs) {
+      // Manual flush / pause sends whatever speech was captured, even a short
+      // utterance that has not reached minSpeechMs yet.
+      if (this.speechCount(this.speechFlags.slice(0, segmentFrames)) > 0) {
         segment = concatPcm(this.frames.slice(0, segmentFrames));
       }
     }
@@ -350,8 +354,10 @@ export class ChunkSttFallback {
   private readonly onDiagnostic?: (event: ChunkSttDiagnostic) => void;
   private readonly onError?: (error: Error) => void;
   private readonly onSpeechChange?: (speaking: boolean) => void;
+  private readonly onPendingChange?: (pending: number) => void;
   private running = false;
   private paused = false;
+  private pendingCount = 0;
   private queue: Promise<void> = Promise.resolve();
   private generation = 0;
 
@@ -360,6 +366,7 @@ export class ChunkSttFallback {
     this.onDiagnostic = opts.onDiagnostic;
     this.onError = opts.onError;
     this.onSpeechChange = opts.onSpeechChange;
+    this.onPendingChange = opts.onPendingChange;
     this.segmenter = new PcmSpeechSegmenter({
       ...opts.segmenter,
       onSpeechChange: (speaking) => {
@@ -425,8 +432,20 @@ export class ChunkSttFallback {
     this.paused = false;
     this.generation += 1;
     this.segmenter.reset();
+    this.setPending(0);
     this.queue = this.queue.catch(() => undefined);
     this.emit({ type: 'chunk-stopped' });
+  }
+
+  private setPending(next: number): void {
+    const pending = Math.max(0, next);
+    if (pending === this.pendingCount) return;
+    this.pendingCount = pending;
+    try {
+      this.onPendingChange?.(pending);
+    } catch {
+      // UI callbacks must never break capture.
+    }
   }
 
   private emit(event: ChunkSttDiagnostic): void {
@@ -450,6 +469,8 @@ export class ChunkSttFallback {
     if (segment.length === 0) return;
     const gen = this.generation;
     this.emit({ type: 'chunk-segment', detail: `${Math.round(segment.length / 16)}ms` });
+    // Mark pending synchronously so the Translating indicator reacts on tap.
+    this.setPending(this.pendingCount + 1);
     this.queue = this.queue
       .then(async () => {
         // Generation changes on stop; pause still allows the final utterance to upload.
@@ -463,6 +484,9 @@ export class ChunkSttFallback {
       .catch((err: unknown) => {
         if (!this.running || gen !== this.generation) return;
         this.fail(err instanceof Error ? err : new Error(String(err)));
+      })
+      .finally(() => {
+        if (gen === this.generation) this.setPending(this.pendingCount - 1);
       });
   }
 }

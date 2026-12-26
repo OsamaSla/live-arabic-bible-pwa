@@ -146,7 +146,8 @@ export function CaptionsFeed({
                   <div className="cap-meta">
                     {lang ? <span className="chip chip-ghost">{lang}</span> : null}
                     {fallback ? <span className="chip chip-ghost">{labels.untranslated}</span> : null}
-                    {c.audio === false ? <span className="chip chip-ghost">{labels.textOnly}</span> : null}
+                    {/* Delivered mode is shown once in the feed toolbar; caption.audio only
+                        reflects whether the relay attached server TTS (false in browser-TTS mode). */}
                     <span className="cap-time">{formatClock(c.ts, locale)}</span>
                   </div>
                 </li>

@@ -273,7 +273,6 @@ export default function HostPage() {
   const pendingChunkReasonRef = useRef<string | null>(null);
   const noTranscriptTimerRef = useRef<number | null>(null);
   const chunkFailuresRef = useRef(0);
-  const pendingUploadsRef = useRef(0);
   const previewTimerRef = useRef<number | null>(null);
   const lastSttActivityRef = useRef(0);
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
@@ -284,6 +283,8 @@ export default function HostPage() {
   const [speaking, setSpeaking] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [segmentSttActive, setSegmentSttActive] = useState(false);
+  const [wsFallbackActive, setWsFallbackActive] = useState(false);
+  const [lastSttErrorCode, setLastSttErrorCode] = useState<string | null>(null);
 
   // STT diagnostics shown in the studio (state transitions + exact error codes;
   // never transcript text or audio).
@@ -397,6 +398,16 @@ export default function HostPage() {
     } catch {
       // ignore
     }
+    if (
+      extra?.code &&
+      (type === 'error' ||
+        type === 'chunk-error' ||
+        type === 'start-failed' ||
+        type === 'relay-fallback' ||
+        type === 'preview-error')
+    ) {
+      setLastSttErrorCode(extra.code);
+    }
     setSttDiagnostics((prev) => {
       const next = [...prev, entry];
       return next.length > 60 ? next.slice(next.length - 60) : next;
@@ -456,17 +467,11 @@ export default function HostPage() {
     const fallback = new ChunkSttFallback({
       onChunk: async (pcm) => {
         if (phaseRef.current !== 'studio' || chunkSttRef.current !== fallback) return;
-        pendingUploadsRef.current += 1;
-        setTranslating(true);
-        try {
-          const result = await transcribeSessionChunk(active.code, token, pcm);
-          chunkFailuresRef.current = 0;
-          if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
-            pushSttDiag('relay', 'chunk-result', { detail: result.text.trim() ? 'text' : 'empty' });
-          }
-        } finally {
-          pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
-          if (pendingUploadsRef.current === 0) setTranslating(false);
+        const result = await transcribeSessionChunk(active.code, token, pcm);
+        chunkFailuresRef.current = 0;
+        setLastSttErrorCode(null);
+        if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
+          pushSttDiag('relay', 'chunk-result', { detail: result.text.trim() ? 'text' : 'empty' });
         }
       },
       onDiagnostic: (event) => {
@@ -476,6 +481,7 @@ export default function HostPage() {
         });
       },
       onSpeechChange: (nextSpeaking) => setSpeaking(nextSpeaking),
+      onPendingChange: (pending) => setTranslating(pending > 0),
       onError: (error) => {
         if (chunkSttRef.current !== fallback) return;
         chunkFailuresRef.current += 1;
@@ -504,6 +510,7 @@ export default function HostPage() {
     }
     chunkSttRef.current = fallback;
     setSegmentSttActive(true);
+    setWsFallbackActive(false);
     sttFallbackActiveRef.current = true;
     wsRelayFallbackRef.current = false;
     wsPcmStreamRef.current = false;
@@ -523,9 +530,9 @@ export default function HostPage() {
     chunkSttRef.current = null;
     if (chunk) chunk.stop();
     setSegmentSttActive(false);
+    setWsFallbackActive(true);
     setSpeaking(false);
     setTranslating(false);
-    pendingUploadsRef.current = 0;
     stopNoTranscriptWatchdog();
     sttFallbackActiveRef.current = true;
     wsRelayFallbackRef.current = true;
@@ -765,9 +772,10 @@ export default function HostPage() {
       stopNoTranscriptWatchdog();
       clearPreview();
       setSegmentSttActive(false);
+      setWsFallbackActive(false);
+      setLastSttErrorCode(null);
       setSpeaking(false);
       setTranslating(false);
-      pendingUploadsRef.current = 0;
       previewOnlyRef.current = false;
       sttFallbackActiveRef.current = false;
       serverSttDirectRef.current = false;
@@ -906,11 +914,14 @@ export default function HostPage() {
             // Our own utterance segment STT is what made the relay report active.
             sttFallbackActiveRef.current = true;
             wsRelayFallbackRef.current = false;
+            setWsFallbackActive(false);
             if (!previewOnlyRef.current) stopBrowserStt();
           } else {
             sttFallbackActiveRef.current = true;
             wsRelayFallbackRef.current = true;
             wsPcmStreamRef.current = true;
+            setWsFallbackActive(true);
+            setLastSttErrorCode(ev.sttFallbackActive ? 'room-state' : null);
             pendingChunkReasonRef.current = null;
             stopBrowserStt();
             stopNoTranscriptWatchdog();
@@ -946,9 +957,10 @@ export default function HostPage() {
         clearPreview();
         stopChunkStt();
         setSegmentSttActive(false);
+        setWsFallbackActive(true);
+        setLastSttErrorCode(ev.reason);
         setSpeaking(false);
         setTranslating(false);
-        pendingUploadsRef.current = 0;
         setNotice(FALLBACK_SWITCH_NOTICE);
         pushSttDiag('relay', 'stt-fallback', { code: ev.reason });
         break;
@@ -1057,10 +1069,11 @@ export default function HostPage() {
     pendingSttErrorRef.current = null;
     pendingChunkReasonRef.current = null;
     chunkFailuresRef.current = 0;
-    pendingUploadsRef.current = 0;
     lastSttActivityRef.current = 0;
     clearPreview();
     setSegmentSttActive(false);
+    setWsFallbackActive(false);
+    setLastSttErrorCode(null);
     setSpeaking(false);
     setTranslating(false);
     const useServerUtterance = useBrowserStt && fallbackAvailable;
@@ -1416,10 +1429,11 @@ export default function HostPage() {
     pendingSttErrorRef.current = null;
     pendingChunkReasonRef.current = null;
     chunkFailuresRef.current = 0;
-    pendingUploadsRef.current = 0;
     lastSttActivityRef.current = 0;
     clearPreview();
     setSegmentSttActive(false);
+    setWsFallbackActive(false);
+    setLastSttErrorCode(null);
     setSpeaking(false);
     setTranslating(false);
     setSttDiagnostics([]);
@@ -1842,6 +1856,35 @@ export default function HostPage() {
         : level > 0.14
           ? 'الصوت واضح'
           : 'تحدّث الآن…';
+  const sttUiState = paused
+    ? 'paused'
+    : !online
+      ? 'waiting'
+      : translating
+        ? 'translating'
+        : wsFallbackActive
+          ? 'fallback'
+          : speaking
+            ? 'speaking'
+            : 'listening';
+  const sttUiLabel =
+    sttUiState === 'paused'
+      ? 'الميكروفون متوقف مؤقتًا'
+      : sttUiState === 'waiting'
+        ? 'بانتظار الاتصال…'
+        : sttUiState === 'translating'
+          ? 'جارٍ الترجمة…'
+          : sttUiState === 'fallback'
+            ? 'وضع الاحتياطي مفعّل'
+            : sttUiState === 'speaking'
+              ? 'يستمع إلى كلامك…'
+              : 'يستمع…';
+  const sttUiTone =
+    sttUiState === 'translating' || sttUiState === 'fallback'
+      ? 'pill-amber'
+      : sttUiState === 'speaking' || sttUiState === 'listening'
+        ? 'pill-teal'
+        : '';
 
   return (
     <div className="page page-host page-studio">
@@ -1879,24 +1922,22 @@ export default function HostPage() {
             {statusLabel}
           </span>
           <span
-            className={`pill stt-status-pill ${translating ? 'pill-amber' : 'pill-teal'}`}
+            className={`pill stt-status-pill ${sttUiTone}`}
             role="status"
             aria-live="polite"
+            data-state={sttUiState}
           >
             {translating ? (
               <span className="spinner spinner-sm" aria-hidden="true" />
             ) : (
               <span className="stt-listen-dot" aria-hidden="true" />
             )}
-            {paused
-              ? 'الميكروفون متوقف مؤقتًا'
-              : !online
-                ? 'بانتظار الاتصال…'
-                : translating
-                  ? 'جارٍ الترجمة…'
-                  : speaking
-                    ? 'يستمع إلى كلامك…'
-                    : 'يستمع…'}
+            <span>{sttUiLabel}</span>
+            {wsFallbackActive && lastSttErrorCode ? (
+              <code className="stt-inline-code" dir="ltr">
+                {lastSttErrorCode}
+              </code>
+            ) : null}
           </span>
           <span className="pill">
             <IconUsers size={14} />
@@ -2065,7 +2106,12 @@ export default function HostPage() {
                   type="button"
                   className="btn btn-secondary btn-block"
                   onClick={handleFlushSegment}
-                  disabled={paused || !online || ending}
+                  disabled={paused || !online || ending || !speaking}
+                  title={
+                    speaking
+                      ? 'أرسل الجملة الحالية فورًا'
+                      : 'ابدأ الكلام أولًا؛ تُرسَل الجملة تلقائيًا عند السكوت'
+                  }
                 >
                   <IconSend size={16} />
                   ترجمة الجملة الآن

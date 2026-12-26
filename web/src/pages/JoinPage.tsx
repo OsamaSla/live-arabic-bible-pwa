@@ -921,23 +921,28 @@ export default function JoinPage() {
                 <IconCaptions size={16} />
                 {tpl(t.captionsToolbarTitle, { lang: targetLabel })}
               </span>
-              <div className="font-controls" role="group" aria-label={t.fontGroupAria}>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => changeFont(-2)}
-                  aria-label={t.fontSmallerAria}
-                >
-                  {uiDigitsSign}−
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => changeFont(2)}
-                  aria-label={t.fontLargerAria}
-                >
-                  {uiDigitsSign}+
-                </button>
+              <div className="feed-toolbar-actions">
+                <span className="chip chip-ghost feed-mode-chip" data-mode={mode}>
+                  {MODE_TEXTS[uiLang][mode].short}
+                </span>
+                <div className="font-controls" role="group" aria-label={t.fontGroupAria}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => changeFont(-2)}
+                    aria-label={t.fontSmallerAria}
+                  >
+                    {uiDigitsSign}−
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => changeFont(2)}
+                    aria-label={t.fontLargerAria}
+                  >
+                    {uiDigitsSign}+
+                  </button>
+                </div>
               </div>
             </div>
             <CaptionsFeed
