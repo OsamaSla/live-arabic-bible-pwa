@@ -68,8 +68,39 @@ interface Room {
   hostAudioSeen: boolean;
   /** True once the host switches to chunked REST transcription (mobile / silent Web Speech). */
   chunkSttActive: boolean;
+  /** Last authoritative host/relay transcript for duplicate suppression. */
+  lastHostTranscriptText: string;
+  lastHostTranscriptAt: number;
+  lastServerTranscriptText: string;
+  lastServerTranscriptAt: number;
   history: CaptionEvent[];
   lastCaptionId: number;
+}
+
+function normalizeTranscriptText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[.,!?;:،؛؟"'«»()…\-–—]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Drops an identical immediate repeat (Web Speech re-emitting a final result or
+ * a server STT model repeating the previous utterance on trailing noise).
+ * Short single words are kept because speakers often repeat them deliberately.
+ */
+function isRepeatedTranscript(
+  previous: string,
+  previousAt: number,
+  next: string,
+  windowMs: number,
+  now: number,
+): boolean {
+  const normalized = normalizeTranscriptText(next);
+  if (!normalized || normalized !== previous) return false;
+  if (normalized.length < 6 && !normalized.includes(' ')) return false;
+  return now - previousAt < windowMs;
 }
 
 interface EndedRoom {
@@ -156,6 +187,10 @@ export class RoomManager {
       sttFallback: null,
       hostAudioSeen: false,
       chunkSttActive: false,
+      lastHostTranscriptText: '',
+      lastHostTranscriptAt: 0,
+      lastServerTranscriptText: '',
+      lastServerTranscriptAt: 0,
       history: [],
       lastCaptionId: 0,
     };
@@ -312,7 +347,7 @@ export class RoomManager {
         if (this.rooms.get(room.code) !== room) return;
         const resolved =
           language ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
-        room.pipeline?.pushTranscript(text, resolved);
+        this.pushServerTranscript(room, text, resolved);
       },
       onError: (error) => {
         this.deps.logger.warn('Fallback STT error', { code: room.code, message: error.message });
@@ -386,8 +421,46 @@ export class RoomManager {
       if (room.sttFallback.isActive || room.chunkSttActive) return true;
       room.sttFallback.recordBrowserTranscript();
     }
+    const now = this.now();
+    const normalized = normalizeTranscriptText(text);
+    if (
+      isRepeatedTranscript(
+        room.lastHostTranscriptText,
+        room.lastHostTranscriptAt,
+        text,
+        1800,
+        now,
+      )
+    ) {
+      return true;
+    }
+    room.lastHostTranscriptText = normalized;
+    room.lastHostTranscriptAt = now;
     room.pipeline.pushTranscript(text, language);
     return true;
+  }
+
+  /** Pushes a server-STT utterance result, suppressing immediate identical repeats. */
+  private pushServerTranscript(room: Room, text: string, language?: string): void {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    const now = this.now();
+    const normalized = normalizeTranscriptText(cleaned);
+    if (
+      isRepeatedTranscript(
+        room.lastServerTranscriptText,
+        room.lastServerTranscriptAt,
+        cleaned,
+        6000,
+        now,
+      )
+    ) {
+      this.deps.logger.debug('Duplicate server transcript ignored', { code: room.code });
+      return;
+    }
+    room.lastServerTranscriptText = normalized;
+    room.lastServerTranscriptAt = now;
+    room.pipeline?.pushTranscript(cleaned, language);
   }
 
   /** Browser Web Speech emitted a partial result; keep the fallback timer armed. */
@@ -442,25 +515,42 @@ export class RoomManager {
       });
     }
 
-    const result: { segment?: { text: string; language?: string } } = {};
-    const failure: { error?: Error } = {};
-    const stream = await provider.openStream({
-      language: room.settings.sourceLang,
-      sampleRate: AUDIO_IN_SAMPLE_RATE,
-      onFinal: (segment) => {
-        if (!result.segment) result.segment = segment;
-      },
-      onError: (error) => {
-        if (!failure.error) failure.error = error;
-      },
-    });
-    stream.pushAudio(pcm);
-    await stream.end();
-    if (failure.error) throw failure.error;
-    const text = result.segment?.text?.trim() ?? '';
-    const language =
-      result.segment?.language ??
-      (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+    let text = '';
+    let language: string | undefined;
+    if (provider.transcribeAudio) {
+      // One complete utterance segment -> one STT request (no double
+      // endpointing, no dropped sentences, lower latency).
+      const segment = await provider.transcribeAudio(pcm, {
+        language: room.settings.sourceLang,
+        sampleRate: AUDIO_IN_SAMPLE_RATE,
+      });
+      text = segment?.text?.trim() ?? '';
+      language =
+        segment?.language ??
+        (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+    } else {
+      const parts: string[] = [];
+      let detected: string | undefined;
+      const failure: { error?: Error } = {};
+      const stream = await provider.openStream({
+        language: room.settings.sourceLang,
+        sampleRate: AUDIO_IN_SAMPLE_RATE,
+        onFinal: (segment) => {
+          const part = segment.text.trim();
+          if (part) parts.push(part);
+          if (!detected && segment.language) detected = segment.language;
+        },
+        onError: (error) => {
+          if (!failure.error) failure.error = error;
+        },
+      });
+      stream.pushAudio(pcm);
+      await stream.end();
+      if (failure.error) throw failure.error;
+      text = parts.join(' ').trim();
+      language =
+        detected ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+    }
     this.deps.logger.info('Host chunk transcribed', {
       code,
       provider: provider.name,
@@ -473,7 +563,7 @@ export class RoomManager {
       return { text: '' };
     }
     if (text && this.rooms.get(code) === room) {
-      room.pipeline?.pushTranscript(text, language);
+      this.pushServerTranscript(room, text, language);
     }
     return { text, ...(language ? { language } : {}) };
   }

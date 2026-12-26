@@ -994,6 +994,45 @@ describe('Relay server STT fallback', () => {
     await host2.waitFor((m) => m.type === 'room-ended');
   });
 
+  it('suppresses immediate duplicate chunk transcripts but keeps repeated short words', async () => {
+    let reply = 'The Lord is my shepherd';
+    const { base, wsBase, calls } = await startFallbackRelay(() => reply);
+    const created = await createSession(base);
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+    const post = () =>
+      postJson<{ ok: boolean; text: string }>(
+        `${base}/api/sessions/${created.code}/transcribe`,
+        chunkBody(),
+        { 'x-host-token': created.hostToken },
+      );
+
+    expect((await post()).status).toBe(200);
+    await listener.waitFor((m) => m.type === 'caption' && m.source === reply);
+    // Identical immediate repeat (e.g. model hallucinating on trailing audio) is dropped.
+    expect((await post()).status).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(
+      listener.messages.filter((m) => m.type === 'caption' && m.source === reply),
+    ).toHaveLength(1);
+
+    // A deliberately repeated short word is kept.
+    reply = 'Amen';
+    await post();
+    await listener.waitFor((m) => m.type === 'caption' && m.source === 'Amen');
+    await post();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(listener.messages.filter((m) => m.type === 'caption' && m.source === 'Amen')).toHaveLength(2);
+    expect(calls).toHaveLength(4);
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+
   it('rejects chunk transcription with bad auth, invalid payloads, or no fallback provider', async () => {
     const { base, calls } = await startFallbackRelay(() => 'never used');
     const created = await createSession(base);

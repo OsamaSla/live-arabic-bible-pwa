@@ -17,7 +17,7 @@ export interface ServerSttFallbackOptions {
 }
 
 /** dBFS above which incoming host audio arms the fallback timer. */
-const SPEECH_THRESHOLD_DB = -42;
+const SPEECH_THRESHOLD_DB = -40;
 /** Keep a rolling window of pre-activation audio so the first words are not lost. */
 const MAX_BUFFER_SECONDS = 10;
 

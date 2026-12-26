@@ -287,18 +287,18 @@ export interface SessionReportResponse {
   audioAttached: boolean;
 }
 
-/** Limits for short host audio chunks uploaded when Web Speech is silent (mobile / >4 s). */
+/** Limits for utterance audio segments uploaded to the relay STT endpoint (≤ 15 s). */
 export const TRANSCRIBE_LIMITS = {
   sampleRate: AUDIO_IN_SAMPLE_RATE,
-  maxChunkMs: 10_000,
-  maxPcmBytes: AUDIO_IN_SAMPLE_RATE * 2 * 10,
-  maxBase64Chars: Math.ceil((AUDIO_IN_SAMPLE_RATE * 2 * 10) / 3) * 4 + 64,
+  maxChunkMs: 15_000,
+  maxPcmBytes: AUDIO_IN_SAMPLE_RATE * 2 * 15,
+  maxBase64Chars: Math.ceil((AUDIO_IN_SAMPLE_RATE * 2 * 15) / 3) * 4 + 64,
 } as const;
 
 /**
  * Host → POST /api/sessions/:code/transcribe (authenticated with the host token).
- * Audio is mono PCM16 little-endian at 16 kHz so every relay STT provider can
- * consume it without container decoding.
+ * One complete utterance/segment of mono PCM16 LE at 16 kHz (≤ 15 s), so every
+ * relay STT provider can consume it without container decoding.
  */
 export interface TranscribeChunkRequest {
   audio: {

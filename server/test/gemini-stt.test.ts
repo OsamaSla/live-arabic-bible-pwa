@@ -89,7 +89,9 @@ describe('GeminiSttProvider', () => {
       generationConfig: Record<string, unknown>;
     };
     expect(body.systemInstruction.parts[0]?.text).toContain('verbatim');
-    expect(body.generationConfig).toMatchObject({ temperature: 0, maxOutputTokens: 512 });
+    expect(body.systemInstruction.parts[0]?.text).toContain('empty string');
+    expect(body.systemInstruction.parts[0]?.text).toContain('Never repeat');
+    expect(body.generationConfig).toMatchObject({ temperature: 0, maxOutputTokens: 256 });
     expect(body.contents).toHaveLength(1);
     expect(body.contents[0]?.role).toBe('user');
     const [audioPart, textPart] = body.contents[0]?.parts ?? [];
@@ -99,7 +101,27 @@ describe('GeminiSttProvider', () => {
     expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
     expect(wav.readUInt32LE(24)).toBe(SAMPLE_RATE);
     expect(textPart?.text).toContain('English');
-    expect(textPart?.text).toContain('Genesis');
+    // No long vocabulary prompt that could bias short/silent chunks.
+    expect(textPart?.text).not.toContain('Genesis');
+  });
+
+  it('transcribes a complete utterance segment in one request without extra endpointing', async () => {
+    const mockFetch = vi.fn(async () => geminiJson('Complete thought transcribed'));
+    vi.stubGlobal('fetch', mockFetch);
+
+    const provider = gemini();
+    // Speech, a 1 s internal pause, and more speech: transcribeAudio must not
+    // split this into two upstream calls or drop the second sentence.
+    const segment = await provider.transcribeAudio(concat(tone(30), silence(50), tone(30)), {
+      language: 'en',
+      sampleRate: SAMPLE_RATE,
+    });
+    expect(segment).toEqual({ text: 'Complete thought transcribed', language: 'en' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    mockFetch.mockResolvedValueOnce(geminiJson('   '));
+    const empty = await provider.transcribeAudio(tone(30), { language: 'auto', sampleRate: SAMPLE_RATE });
+    expect(empty).toBeNull();
   });
 
   it('supports auto language mode and returns an empty transcript without failing', async () => {

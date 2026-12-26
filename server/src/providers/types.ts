@@ -24,11 +24,22 @@ export interface SttStream {
   end(): Promise<void>;
 }
 
+export interface SttTranscribeOptions {
+  /** 'auto' or a language code from SOURCE_LANGS. */
+  language: string;
+  sampleRate: number;
+}
+
 export interface SttProvider {
   readonly name: string;
   /** True when pushAudio streams to a persistent upstream session. */
   readonly streaming: boolean;
   openStream(options: SttStreamOptions): Promise<SttStream>;
+  /**
+   * Optional one-shot transcription of an already-complete utterance segment
+   * (no extra endpointing), used by the chunked REST fallback.
+   */
+  transcribeAudio?(pcm: Int16Array, options: SttTranscribeOptions): Promise<SttSegment | null>;
 }
 
 /** ---------- Machine translation ---------- */
