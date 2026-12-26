@@ -2626,6 +2626,86 @@ strong {
   width: 100%;
 }
 
+.biblical-context {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.biblical-context-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.biblical-context-head .field-label {
+  font-size: 0.86rem;
+}
+
+.biblical-context-head .field-label svg {
+  color: var(--amber);
+  flex: none;
+}
+
+.biblical-context-reset {
+  padding: 3px 10px;
+}
+
+.biblical-context-details summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.88rem;
+  color: var(--text-soft);
+}
+
+.biblical-context-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.biblical-context-details[open] summary {
+  margin-bottom: 6px;
+}
+
+.biblical-context-topic {
+  font-weight: 700;
+  color: var(--amber-soft);
+}
+
+.biblical-context-passage {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--teal-soft);
+}
+
+.biblical-context-terms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.biblical-context-summary {
+  margin-bottom: 4px;
+}
+
+.biblical-context-pill {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.biblical-context-pill-text {
+  max-width: min(56vw, 340px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .studio-glossary {
   display: flex;
   flex-direction: column;

@@ -12,6 +12,7 @@ import {
   type GlossaryEntry,
   type PublicConfig,
   type ServerEvent,
+  type SessionContext,
   type SessionSettings,
   type SourceLang,
   type TargetDialect,
@@ -248,6 +249,7 @@ export default function HostPage() {
   const [captions, setCaptions] = useState<CaptionEvent[]>([]);
   const [listeners, setListeners] = useState(0);
   const [demoMode, setDemoMode] = useState(false);
+  const [sessionContext, setSessionContext] = useState<SessionContext | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
   const [paused, setPaused] = useState(false);
@@ -376,6 +378,15 @@ export default function HostPage() {
     if (!fallback) return;
     const sent = fallback.flush();
     pushSttDiag('client', 'manual-flush', { detail: sent ? 'sent' : 'empty' });
+  }
+
+  function handleResetSessionContext(): void {
+    const sent = relaySocketRef.current?.sendJson({ type: 'reset-session-context' }) ?? false;
+    if (!sent) {
+      setNotice('تعذّر إعادة ضبط السياق الآن لأن الاتصال غير مستقر. أعد المحاولة بعد عودة الاتصال.');
+      return;
+    }
+    setSessionContext(null);
   }
 
   function pushSttDiag(
@@ -785,6 +796,7 @@ export default function HostPage() {
       pendingChunkReasonRef.current = null;
       chunkFailuresRef.current = 0;
       lastSttActivityRef.current = 0;
+      setSessionContext(null);
       const recorder = recorderRef.current;
       recorderRef.current = null;
       setRecording(false);
@@ -899,6 +911,7 @@ export default function HostPage() {
         setCaptions(ev.history);
         setListeners(ev.listeners);
         setDemoMode(ev.demoMode);
+        setSessionContext(ev.sessionContext ?? null);
         syncGlossaryFromServer(ev.glossary ?? []);
         startedAtRef.current = ev.startedAt;
         for (const caption of ev.history) transcriptRef.current.set(caption.id, caption);
@@ -963,6 +976,9 @@ export default function HostPage() {
         setTranslating(false);
         setNotice(FALLBACK_SWITCH_NOTICE);
         pushSttDiag('relay', 'stt-fallback', { code: ev.reason });
+        break;
+      case 'session-context':
+        setSessionContext(ev.context);
         break;
       case 'caption':
         clearPreview();
@@ -1076,6 +1092,7 @@ export default function HostPage() {
     setLastSttErrorCode(null);
     setSpeaking(false);
     setTranslating(false);
+    setSessionContext(null);
     const useServerUtterance = useBrowserStt && fallbackAvailable;
     const mobileDirect = useServerUtterance && shouldUseServerSttFirst();
     transcriptRef.current = new Map();
@@ -1436,6 +1453,7 @@ export default function HostPage() {
     setLastSttErrorCode(null);
     setSpeaking(false);
     setTranslating(false);
+    setSessionContext(null);
     setSttDiagnostics([]);
     setSttDiagOpen(false);
     updatePhase('setup');
@@ -1943,6 +1961,18 @@ export default function HostPage() {
             <IconUsers size={14} />
             المستمعون: {toArabicDigits(listeners)}
           </span>
+          {sessionContext ? (
+            <span
+              className="pill pill-teal biblical-context-pill"
+              title={sessionContext.summary || sessionContext.topic || sessionContext.passage}
+            >
+              <IconBook size={14} />
+              <span className="biblical-context-pill-text" dir="auto">
+                {[sessionContext.topic, sessionContext.passage].filter(Boolean).join(' — ') ||
+                  'سياق الكتاب المقدس'}
+              </span>
+            </span>
+          ) : null}
           {demoMode ? (
             <span className="pill pill-amber" title="لم تُضبط مفاتيح مزوّدات حقيقية على الخادم">
               وضع تجريبي
@@ -2169,6 +2199,61 @@ export default function HostPage() {
                   : ''}
               </span>
             </p>
+
+            <section className="biblical-context" aria-label="السياق الكتابي للجلسة">
+              <div className="biblical-context-head">
+                <span className="field-label">
+                  <IconBook size={15} />
+                  السياق الكتابي
+                </span>
+                {sessionContext ? (
+                  <button
+                    type="button"
+                    className="pill pill-button biblical-context-reset"
+                    onClick={handleResetSessionContext}
+                    disabled={!online || ending}
+                    title="مسح السياق الحالي وإعادة اكتشافه من الجمل القادمة"
+                  >
+                    إعادة ضبط
+                  </button>
+                ) : null}
+              </div>
+              {sessionContext ? (
+                <details className="biblical-context-details">
+                  <summary>
+                    <span className="biblical-context-topic" dir="auto">
+                      {sessionContext.topic || 'سياق الكتاب المقدس'}
+                    </span>
+                    {sessionContext.passage ? (
+                      <span className="biblical-context-passage" dir="auto">
+                        {sessionContext.passage}
+                      </span>
+                    ) : null}
+                  </summary>
+                  {sessionContext.keyTerms.length > 0 ? (
+                    <div className="biblical-context-terms">
+                      {sessionContext.keyTerms.map((term, index) => (
+                        <span key={`${term}-${index}`} className="chip chip-ghost" dir="auto">
+                          {term}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {sessionContext.summary ? (
+                    <p className="field-hint biblical-context-summary" dir="auto">
+                      {sessionContext.summary}
+                    </p>
+                  ) : null}
+                  <p className="field-hint">
+                    يُستخدم الموضوع والفقرة والمفردات لتوجيه الترجمة تلقائيًا، ولا يظهر للمستمعين.
+                  </p>
+                </details>
+              ) : (
+                <p className="field-hint">
+                  يُكتشف الموضوع والفقرة والمفردات تلقائيًا من أول جُمل المحاضر ويُحدَّث دوريًا.
+                </p>
+              )}
+            </section>
 
             <div className="studio-glossary">
               <div className="studio-glossary-head">
