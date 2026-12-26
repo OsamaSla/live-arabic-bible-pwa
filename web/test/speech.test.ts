@@ -133,9 +133,10 @@ describe('BrowserStt mobile failure handling', () => {
   function setup() {
     vi.stubGlobal('window', { webkitSpeechRecognition: FakeRecognition });
     const onFinal = vi.fn();
+    const onActivity = vi.fn();
     const onError = vi.fn();
-    const stt = new BrowserStt('ar-EG', { onFinal, onError });
-    return { stt, onFinal, onError };
+    const stt = new BrowserStt('ar-EG', { onFinal, onActivity, onError });
+    return { stt, onFinal, onActivity, onError };
   }
 
   it('stops retrying and reports a fatal recognition error', () => {
@@ -192,7 +193,7 @@ describe('BrowserStt mobile failure handling', () => {
   });
 
   it('delivers final transcripts', () => {
-    const { stt, onFinal } = setup();
+    const { stt, onFinal, onActivity } = setup();
     stt.start();
     const rec = FakeRecognition.instances[0]!;
     rec.onresult?.({
@@ -200,6 +201,20 @@ describe('BrowserStt mobile failure handling', () => {
       results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: ' مرحبا ' } } },
     });
     expect(onFinal).toHaveBeenCalledWith('مرحبا');
+    expect(onActivity).not.toHaveBeenCalled();
+    stt.stop();
+  });
+
+  it('signals activity for interim results without emitting a final', () => {
+    const { stt, onFinal, onActivity } = setup();
+    stt.start();
+    const rec = FakeRecognition.instances[0]!;
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: false, length: 1, 0: { transcript: ' مرح' } } },
+    });
+    expect(onActivity).toHaveBeenCalledTimes(1);
+    expect(onFinal).not.toHaveBeenCalled();
     stt.stop();
   });
 });

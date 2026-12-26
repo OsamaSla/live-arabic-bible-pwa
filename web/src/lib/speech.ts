@@ -171,6 +171,8 @@ export type BrowserSttErrorCode =
 export interface BrowserSttHandlers {
   /** Called with each final utterance; language is exposed via `stt.lang`. */
   onFinal: (text: string) => void;
+  /** Called when interim (not yet final) results arrive, proving recognition is alive. */
+  onActivity?: () => void;
   onError?: (message: string, code?: BrowserSttErrorCode) => void;
 }
 
@@ -296,12 +298,18 @@ export class BrowserStt {
     };
 
     rec.onresult = (event) => {
+      let sawResult = false;
+      let sawFinal = false;
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
-        if (!result?.isFinal) continue;
+        if (!result) continue;
+        sawResult = true;
+        if (!result.isFinal) continue;
+        sawFinal = true;
         const text = (result[0]?.transcript ?? '').trim();
         if (text) this.handlers.onFinal(text);
       }
+      if (sawResult && !sawFinal) this.handlers.onActivity?.();
     };
 
     rec.onerror = (event) => {

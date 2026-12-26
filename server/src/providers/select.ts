@@ -1,12 +1,13 @@
 import type { Config } from '../config';
 import { ConfigError } from '../config';
 import { loadScriptureCorpus } from '../scripture/vanDyke';
-import type { Providers } from './types';
+import type { Providers, SttProvider } from './types';
 import { BrowserSttProvider } from './stt/browser';
 import { BrowserTtsProvider } from './tts/browser';
 import { MockSttProvider } from './stt/mock';
 import { OpenAiSttProvider } from './stt/openai';
 import { DeepgramSttProvider } from './stt/deepgram';
+import { GeminiSttProvider } from './stt/gemini';
 import { MockTranslator } from './mt/mock';
 import { OpenAiTranslator } from './mt/openai';
 import { GeminiTranslator } from './mt/gemini';
@@ -18,6 +19,8 @@ import { ElevenLabsTtsProvider } from './tts/elevenlabs';
 export interface SelectedProviders extends Providers {
   /** True when at least one stage runs on the demo mock instead of a real provider. */
   demoMode: boolean;
+  /** Relay-side transcription used only when browser STT is configured but silent. */
+  fallbackStt: SttProvider | null;
 }
 
 /**
@@ -62,6 +65,7 @@ export function selectProviders(cfg: Config): SelectedProviders {
 
   // ----- STT -----
   let stt: Providers['stt'];
+  let fallbackStt: SttProvider | null = null;
   if (forceMock) {
     stt = new MockSttProvider();
   } else {
@@ -87,6 +91,25 @@ export function selectProviders(cfg: Config): SelectedProviders {
         break;
       case 'browser':
         stt = new BrowserSttProvider();
+        // Mobile browsers may expose SpeechRecognition yet never emit text.
+        // Reuse the configured Gemini key (or OpenAI key) for relay-side audio
+        // transcription when host audio arrives without browser transcripts.
+        if (cfg.GEMINI_API_KEY) {
+          fallbackStt = new GeminiSttProvider({
+            apiKey: cfg.GEMINI_API_KEY,
+            ...(cfg.GEMINI_BASE_URL ? { baseUrl: cfg.GEMINI_BASE_URL } : {}),
+            model: cfg.GEMINI_STT_MODEL,
+            timeoutMs,
+          });
+        } else if (openaiKey) {
+          fallbackStt = new OpenAiSttProvider({
+            apiKey: openaiKey,
+            baseUrl: cfg.OPENAI_BASE_URL,
+            model: cfg.OPENAI_STT_MODEL,
+            timeoutMs,
+            ...(cfg.OPENAI_STT_PROMPT ? { prompt: cfg.OPENAI_STT_PROMPT } : {}),
+          });
+        }
         break;
       case 'mock':
         if (forceLive) throw new ConfigError('PROVIDER_MODE=live cannot use the mock STT provider.');
@@ -170,5 +193,5 @@ export function selectProviders(cfg: Config): SelectedProviders {
   }
 
   const demoMode = stt.name === 'mock' || mt.name === 'mock' || tts.name === 'mock';
-  return { stt, mt, tts, demoMode };
+  return { stt, mt, tts, demoMode, fallbackStt };
 }

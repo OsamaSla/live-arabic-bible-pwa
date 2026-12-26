@@ -72,6 +72,10 @@ const envSchema = z.object({
 
   /** Gemini REST generateContent model used for machine translation. */
   GEMINI_MT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gemini-2.5-flash')),
+  /** Gemini REST generateContent model used for relay-side STT fallback when browser STT is silent. */
+  GEMINI_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gemini-2.5-flash')),
+  /** How long browser STT may produce no transcript while speech is present before the relay takes over. */
+  STT_FALLBACK_TIMEOUT_MS: z.coerce.number().int().min(250).max(15_000).default(3000),
 
   MAX_ROOMS: z.coerce.number().int().min(1).max(100_000).default(200),
   MAX_LISTENERS_PER_ROOM: z.coerce.number().int().min(1).max(100_000).default(500),

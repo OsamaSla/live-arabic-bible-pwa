@@ -17,14 +17,18 @@ import {
   type TargetLang,
 } from '@assembly/shared';
 import type { Logger } from '../logger';
-import type { Providers } from '../providers/types';
+import type { Providers, SttProvider } from '../providers/types';
 import { toError } from '../providers/http';
 import { TranslationPipeline } from '../pipeline/TranslationPipeline';
 import { generateUniqueRoomCode } from './codes';
+import { ServerSttFallback } from './ServerSttFallback';
 
 export interface RoomManagerDeps {
   providers: Providers;
   demoMode: boolean;
+  /** Relay-side STT used only when browser STT is silent/errors. */
+  fallbackStt?: SttProvider | null;
+  fallbackTimeoutMs?: number;
   maxRooms: number;
   maxListenersPerRoom: number;
   roomTtlMs: number;
@@ -57,6 +61,8 @@ interface Room {
   hostTimer: NodeJS.Timeout | null;
   listeners: Map<string, ListenerEntry>;
   pipeline: TranslationPipeline | null;
+  /** Present only in browser STT mode when a server fallback provider is configured. */
+  sttFallback: ServerSttFallback | null;
   history: CaptionEvent[];
   lastCaptionId: number;
 }
@@ -142,10 +148,12 @@ export class RoomManager {
       hostTimer: null,
       listeners: new Map(),
       pipeline: null,
+      sttFallback: null,
       history: [],
       lastCaptionId: 0,
     };
     this.rooms.set(code, room);
+    room.sttFallback = this.createSttFallback(room);
     if (this.reportAuth.size >= MAX_REPORT_AUTH_ENTRIES) {
       const oldest = this.reportAuth.keys().next().value;
       if (oldest) this.reportAuth.delete(oldest);
@@ -285,6 +293,35 @@ export class RoomManager {
     this.deps.logger.info('Host connected', { code, connId, resumed: !hostWasAbsent });
   }
 
+  private createSttFallback(room: Room): ServerSttFallback | null {
+    const provider = this.deps.fallbackStt;
+    if (!provider || this.deps.providers.stt.name !== 'browser') return null;
+    return new ServerSttFallback({
+      provider,
+      language: room.settings.sourceLang,
+      timeoutMs: this.deps.fallbackTimeoutMs ?? 3000,
+      logger: this.deps.logger,
+      onFinal: (text, language) => {
+        if (this.rooms.get(room.code) !== room) return;
+        const resolved =
+          language ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+        room.pipeline?.pushTranscript(text, resolved);
+      },
+      onError: (error) => {
+        this.deps.logger.warn('Fallback STT error', { code: room.code, message: error.message });
+        this.send(room.host, {
+          type: 'error',
+          code: 'stt_error',
+          message: error.message.slice(0, 300),
+        });
+      },
+      onActivate: (reason) => {
+        this.deps.logger.info('Host switched to relay STT', { code: room.code, reason });
+        this.send(room.host, { type: 'stt-fallback', reason });
+      },
+    });
+  }
+
   private createPipeline(room: Room): TranslationPipeline {
     return new TranslationPipeline({
       providers: this.deps.providers,
@@ -319,15 +356,40 @@ export class RoomManager {
   pushHostAudio(code: string, ws: WebSocket, pcm: Int16Array): boolean {
     const room = this.rooms.get(code);
     if (!room || room.host !== ws || !room.pipeline) return false;
+    // Browser STT mode: buffer host audio so the relay can take over instantly
+    // when Web Speech is silent; other modes stream straight into the pipeline.
+    room.sttFallback?.pushAudio(pcm);
     room.pipeline.pushAudio(pcm);
     return true;
   }
 
   /** Returns true when the text came from the room's current host connection. */
-  pushHostTranscript(code: string, text: string, language?: string): boolean {
+  pushHostTranscript(code: string, ws: WebSocket, text: string, language?: string): boolean {
     const room = this.rooms.get(code);
-    if (!room || room.host === null || !room.pipeline) return false;
+    if (!room || room.host !== ws || !room.pipeline) return false;
+    if (room.sttFallback) {
+      // Once server transcription is active, ignore late browser results so the
+      // same utterance is never captioned twice.
+      if (room.sttFallback.isActive) return true;
+      room.sttFallback.recordBrowserTranscript();
+    }
     room.pipeline.pushTranscript(text, language);
+    return true;
+  }
+
+  /** Browser Web Speech emitted a partial result; keep the fallback timer armed. */
+  noteBrowserSttActivity(code: string, ws: WebSocket): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws) return false;
+    room.sttFallback?.recordBrowserActivity();
+    return true;
+  }
+
+  /** Host reports that browser Web Speech failed; activate relay STT immediately. */
+  notifyBrowserSttError(code: string, ws: WebSocket): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws) return false;
+    room.sttFallback?.activateFromError();
     return true;
   }
 
@@ -335,6 +397,7 @@ export class RoomManager {
     const room = this.rooms.get(code);
     if (!room || room.host !== ws) return false;
     room.settings = { ...settings };
+    room.sttFallback?.setLanguage(settings.sourceLang);
     this.broadcast(room, { type: 'settings', settings: { ...settings } });
     if (room.pipeline) {
       void room.pipeline.setSettings(settings).catch((err) => {
@@ -508,6 +571,10 @@ export class RoomManager {
       }
     }
 
+    const fallback = room.sttFallback;
+    room.sttFallback = null;
+    if (fallback) await fallback.stop().catch(() => undefined);
+
     const pipeline = room.pipeline;
     room.pipeline = null;
     if (pipeline) await pipeline.stop().catch(() => undefined);
@@ -558,6 +625,10 @@ export class RoomManager {
       hostName: room.hostName,
       /** True when the host's speech is recognised in the browser (Web Speech API), not on the relay. */
       clientStt: this.deps.providers.stt.name === 'browser',
+      /** True when the host browser failed over to relay-side transcription. */
+      sttFallbackActive: room.sttFallback?.isActive ?? false,
+      /** True when the relay has a server-side fallback configured for browser STT. */
+      sttFallbackAvailable: room.sttFallback !== null,
       /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */
       clientTts: this.deps.providers.tts.name === 'browser',
     };

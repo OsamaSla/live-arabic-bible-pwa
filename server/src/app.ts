@@ -67,6 +67,8 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
   const rooms = new RoomManager({
     providers,
     demoMode: providers.demoMode,
+    fallbackStt: providers.fallbackStt,
+    fallbackTimeoutMs: config.STT_FALLBACK_TIMEOUT_MS,
     maxRooms: config.MAX_ROOMS,
     maxListenersPerRoom: config.MAX_LISTENERS_PER_ROOM,
     roomTtlMs: config.ROOM_TTL_MINUTES * 60_000,
@@ -94,6 +96,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     },
     auth: { required: verifier !== null },
     reporting: { email: reportingEnabled },
+    sttFallback: providers.stt.name === 'browser' && providers.fallbackStt !== null,
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {

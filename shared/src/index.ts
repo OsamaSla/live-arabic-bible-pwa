@@ -245,6 +245,11 @@ export interface PublicConfig {
   auth: { required: boolean };
   /** Session saving features available on this relay. */
   reporting: { email: boolean };
+  /**
+   * True when browser STT mode has a relay-side fallback (e.g. Gemini audio
+   * transcription) for mobile browsers whose Web Speech recognizer is silent.
+   */
+  sttFallback?: boolean;
 }
 
 /** One translated segment included in a saved session report. */
@@ -334,6 +339,10 @@ export interface RoomStateEvent {
   demoMode: boolean;
   /** True when the host's speech is recognised in the browser (Web Speech API), not on the relay. */
   clientStt: boolean;
+  /** True when the host browser's speech recognition failed over to relay transcription. */
+  sttFallbackActive?: boolean;
+  /** True when the relay has a server-side transcription fallback configured. */
+  sttFallbackAvailable?: boolean;
   /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */
   clientTts: boolean;
   hostName?: string | null;
@@ -387,6 +396,12 @@ export interface ErrorEvent {
   message: string;
 }
 
+/** Sent to the host when the relay takes over speech recognition. */
+export interface SttFallbackEvent {
+  type: 'stt-fallback';
+  reason: 'timeout' | 'error';
+}
+
 export type ServerEvent =
   | ServerHello
   | CaptionEvent
@@ -399,7 +414,8 @@ export type ServerEvent =
   | LangAckEvent
   | DialectAckEvent
   | RoomEndedEvent
-  | ErrorEvent;
+  | ErrorEvent
+  | SttFallbackEvent;
 
 /** Host → server control messages. Binary frames are raw PCM16 @ 16 kHz. */
 export type HostCommand =
@@ -410,6 +426,16 @@ export type HostCommand =
    * (used when the relay's STT stage is `browser`). Ignored by other STT modes.
    */
   | { type: 'transcript'; text: string; language?: string }
+  /**
+   * Browser speech recognition reported an error (or is unsupported). The relay
+   * immediately activates its server-side transcription fallback when available.
+   */
+  | { type: 'browser-stt-error'; code?: string }
+  /**
+   * Browser speech recognition produced an interim result; keeps the relay's
+   * fallback timer armed only while Web Speech is actually emitting results.
+   */
+  | { type: 'browser-stt-activity' }
   | { type: 'end-session' };
 
 /** Listener → server control messages. */

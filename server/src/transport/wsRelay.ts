@@ -190,7 +190,17 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
             sendError(ws, 'not_host', 'This connection is not the active host of the room.');
           }
         } else if (cmd.type === 'transcript') {
-          rooms.pushHostTranscript(code, cmd.text, cmd.language);
+          if (!rooms.pushHostTranscript(code, ws, cmd.text, cmd.language)) {
+            sendError(ws, 'not_host', 'This connection is not the active host of the room.');
+          }
+        } else if (cmd.type === 'browser-stt-activity') {
+          if (!rooms.noteBrowserSttActivity(code, ws)) {
+            sendError(ws, 'not_host', 'This connection is not the active host of the room.');
+          }
+        } else if (cmd.type === 'browser-stt-error') {
+          if (!rooms.notifyBrowserSttError(code, ws)) {
+            sendError(ws, 'not_host', 'This connection is not the active host of the room.');
+          }
         } else if (cmd.type === 'end-session') {
           void rooms.endRoom(code, 'host-ended');
         }

@@ -226,6 +226,10 @@ export default function HostPage() {
   const captureRef = useRef<MicCapture | null>(null);
   const sttRef = useRef<BrowserStt | null>(null);
   const clientSttRef = useRef(false);
+  const sttFallbackAvailableRef = useRef(false);
+  const sttFallbackActiveRef = useRef(false);
+  const pendingSttErrorRef = useRef<string | null>(null);
+  const lastSttActivityRef = useRef(0);
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const wake = useWakeLock(phase === 'studio');
 
@@ -284,16 +288,47 @@ export default function HostPage() {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [phase]);
 
+  const FALLBACK_SWITCH_NOTICE =
+    'تعذّر التعرّف على الكلام داخل المتصفح. تم التبديل تلقائيًا إلى التعرّف على الكلام عبر الخادم؛ ستظهر الترجمة بعد لحظات.';
+
+  /**
+   * Stops Web Speech and asks the relay to transcribe host audio instead.
+   * Returns false when this relay has no server fallback configured.
+   */
+  function requestServerSttFallback(code: string): boolean {
+    if (sttFallbackActiveRef.current) return true;
+    if (!sttFallbackAvailableRef.current) return false;
+    sttFallbackActiveRef.current = true;
+    stopBrowserStt();
+    const sent =
+      relaySocketRef.current?.sendJson({ type: 'browser-stt-error', code }) ?? false;
+    if (!sent) pendingSttErrorRef.current = code;
+    setNotice(FALLBACK_SWITCH_NOTICE);
+    return true;
+  }
+
   /** Creates (once) the host-side Web Speech recognition helper. */
   function ensureBrowserStt(source: SourceLang, dialect: TargetDialect): BrowserStt | null {
     if (sttRef.current) return sttRef.current;
     if (!BrowserStt.isSupported()) return null;
     const stt = new BrowserStt(recognitionLangForSource(source, dialect), {
       onFinal: (text) => {
+        if (sttFallbackActiveRef.current) return;
         const language = languageCodeForRecognition(stt.lang);
         relaySocketRef.current?.sendJson({ type: 'transcript', text, ...(language ? { language } : {}) });
       },
+      onActivity: () => {
+        if (sttFallbackActiveRef.current || !sttFallbackAvailableRef.current) return;
+        const now = Date.now();
+        if (now - lastSttActivityRef.current < 500) return;
+        lastSttActivityRef.current = now;
+        relaySocketRef.current?.sendJson({ type: 'browser-stt-activity' });
+      },
       onError: (message, code) => {
+        const errorCode = code ?? 'unknown';
+        // Any Web Speech failure (including a silent Android recognizer) can
+        // fall back to relay-side transcription of the same microphone stream.
+        if (requestServerSttFallback(errorCode)) return;
         // Some mobile browsers cannot share the microphone between getUserMedia
         // (meter/recorder) and the system speech recognizer. Release our capture
         // so recognition can continue; translation matters more than recording.
@@ -349,6 +384,7 @@ export default function HostPage() {
         setCfg(c);
         setDemoMode(c.demoMode);
         clientSttRef.current = c.providers.stt === 'browser';
+        sttFallbackAvailableRef.current = c.sttFallback === true;
         setCfgError(null);
       })
       .catch((err: unknown) => {
@@ -447,6 +483,9 @@ export default function HostPage() {
       captureRef.current = null;
       if (capture) void capture.stop();
       stopBrowserStt();
+      sttFallbackActiveRef.current = false;
+      pendingSttErrorRef.current = null;
+      lastSttActivityRef.current = 0;
       const recorder = recorderRef.current;
       recorderRef.current = null;
       setRecording(false);
@@ -509,8 +548,17 @@ export default function HostPage() {
       // Resume streaming microphone audio unless the host paused intentionally.
       captureRef.current?.setPaused(pausedRef.current);
       if (clientSttRef.current) {
-        if (pausedRef.current) stopBrowserStt();
-        else ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
+        if (sttFallbackActiveRef.current) {
+          // Relay-side transcription already owns this microphone stream.
+          stopBrowserStt();
+          const pending = pendingSttErrorRef.current;
+          pendingSttErrorRef.current = null;
+          if (pending) socket.sendJson({ type: 'browser-stt-error', code: pending });
+        } else if (pausedRef.current) {
+          stopBrowserStt();
+        } else {
+          ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
+        }
       }
       if (endingRef.current) finishSession('host-ended');
     } else if (state === 'connecting' || state === 'reconnecting') {
@@ -541,17 +589,34 @@ export default function HostPage() {
         for (const caption of ev.history) transcriptRef.current.set(caption.id, caption);
         // Browser STT is authoritative from the room state; keep recognition in sync.
         clientSttRef.current = ev.clientStt;
+        if (typeof ev.sttFallbackAvailable === 'boolean') {
+          sttFallbackAvailableRef.current = ev.sttFallbackAvailable;
+        }
         if (ev.settings.speakerDialect) setSpeakerDialect(ev.settings.speakerDialect);
+        if (ev.sttFallbackActive) {
+          sttFallbackActiveRef.current = true;
+          pendingSttErrorRef.current = null;
+          stopBrowserStt();
+          setNotice(FALLBACK_SWITCH_NOTICE);
+        }
         if (ev.clientStt) {
-          if (phaseRef.current === 'studio' && !pausedRef.current) {
+          if (!sttFallbackActiveRef.current && phaseRef.current === 'studio' && !pausedRef.current) {
             const spokenDialect = ev.settings.speakerDialect ?? 'msa';
             const stt = ensureBrowserStt(ev.settings.sourceLang, spokenDialect);
             stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang, spokenDialect));
             stt?.start();
+          } else if (sttFallbackActiveRef.current) {
+            stopBrowserStt();
           }
         } else {
           stopBrowserStt();
         }
+        break;
+      case 'stt-fallback':
+        sttFallbackActiveRef.current = true;
+        pendingSttErrorRef.current = null;
+        stopBrowserStt();
+        setNotice(FALLBACK_SWITCH_NOTICE);
         break;
       case 'caption':
         if (!transcriptRef.current.has(ev.id)) transcriptRef.current.set(ev.id, ev);
@@ -565,7 +630,7 @@ export default function HostPage() {
         setSettings(ev.settings);
         const spokenDialect = ev.settings.speakerDialect ?? speakerDialect;
         if (ev.settings.speakerDialect) setSpeakerDialect(spokenDialect);
-        if (clientSttRef.current) {
+        if (clientSttRef.current && !sttFallbackActiveRef.current) {
           ensureBrowserStt(ev.settings.sourceLang, spokenDialect)?.setLanguage(
             recognitionLangForSource(ev.settings.sourceLang, spokenDialect),
           );
@@ -634,7 +699,9 @@ export default function HostPage() {
     }
 
     const useBrowserStt = cfg?.providers.stt === 'browser' || clientSttRef.current;
-    if (useBrowserStt && !BrowserStt.isSupported()) {
+    const fallbackAvailable = cfg?.sttFallback === true || sttFallbackAvailableRef.current;
+    sttFallbackAvailableRef.current = fallbackAvailable;
+    if (useBrowserStt && !BrowserStt.isSupported() && !fallbackAvailable) {
       setStartError('متصفحك لا يدعم التعرّف على الكلام (Web Speech API). استخدم Chrome أو Edge أو Safari.');
       return;
     }
@@ -644,13 +711,24 @@ export default function HostPage() {
     setEnding(false);
     setNotice(null);
     clientSttRef.current = useBrowserStt;
+    sttFallbackActiveRef.current = false;
+    pendingSttErrorRef.current = null;
+    lastSttActivityRef.current = 0;
     transcriptRef.current = new Map();
     startedAtRef.current = 0;
 
     // 1) Microphone first, while still inside the tap's user activation (audio unlock).
     const capture = new MicCapture({
       onFrame: (pcm) => {
-        if (!clientSttRef.current) relaySocketRef.current?.sendBinary(pcm);
+        // Browser STT rooms only stream audio when the relay can fall back to
+        // server-side transcription; otherwise Web Speech alone carries speech.
+        if (
+          !clientSttRef.current ||
+          sttFallbackAvailableRef.current ||
+          sttFallbackActiveRef.current
+        ) {
+          relaySocketRef.current?.sendBinary(pcm);
+        }
       },
       onLevel: (db) => {
         setLevel(dbToLevel(db));
@@ -684,7 +762,14 @@ export default function HostPage() {
 
     // Start browser speech recognition inside the tap's user activation when configured.
     if (useBrowserStt) {
-      ensureBrowserStt(sourceLang, speakerDialect)?.start();
+      if (!BrowserStt.isSupported()) {
+        // Relay-side transcription handles this session once the socket opens.
+        sttFallbackActiveRef.current = true;
+        pendingSttErrorRef.current = 'unsupported';
+        setNotice(FALLBACK_SWITCH_NOTICE);
+      } else {
+        ensureBrowserStt(sourceLang, speakerDialect)?.start();
+      }
     } else {
       stopBrowserStt();
     }
@@ -856,7 +941,7 @@ export default function HostPage() {
   function applySettings(next: SessionSettings): void {
     setSettings(next);
     const spokenDialect = next.speakerDialect ?? speakerDialect;
-    if (clientSttRef.current) {
+    if (clientSttRef.current && !sttFallbackActiveRef.current) {
       ensureBrowserStt(next.sourceLang, spokenDialect)?.setLanguage(
         recognitionLangForSource(next.sourceLang, spokenDialect),
       );
@@ -887,7 +972,7 @@ export default function HostPage() {
     if (next) recorderRef.current?.pause();
     else recorderRef.current?.resume();
     if (clientSttRef.current) {
-      if (next) stopBrowserStt();
+      if (next || sttFallbackActiveRef.current) stopBrowserStt();
       else if (relay.state === 'open') {
         ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
       }
@@ -931,6 +1016,9 @@ export default function HostPage() {
     setNotice(null);
     setStartError(null);
     setAuthNotice(null);
+    sttFallbackActiveRef.current = false;
+    pendingSttErrorRef.current = null;
+    lastSttActivityRef.current = 0;
     updatePhase('setup');
   }
 

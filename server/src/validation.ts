@@ -98,6 +98,8 @@ export const hostCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('update-glossary'), glossary: glossarySchema }).strict(),
   z.object({ type: z.literal('end-session') }).strict(),
   z.object({ type: z.literal('transcript'), text: z.string().min(1).max(5000), language: z.string().optional() }).strict(),
+  z.object({ type: z.literal('browser-stt-error'), code: z.string().trim().min(1).max(64).optional() }).strict(),
+  z.object({ type: z.literal('browser-stt-activity') }).strict(),
 ]);
 
 export const listenerCommandSchema = z.discriminatedUnion('type', [

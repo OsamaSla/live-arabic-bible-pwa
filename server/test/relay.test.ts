@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 import {
   PROTOCOL_VERSION,
@@ -738,6 +738,194 @@ describe('Relay host lifecycle', () => {
     expect(state.history).toHaveLength(1);
     expect(state.history[0]).toMatchObject({ id: 1, dialect: 'msa' });
     expect(typeof state.history[0].arabic).toBe('string');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Server-side STT fallback for browser STT rooms
+// ---------------------------------------------------------------------------
+
+describe('Relay server STT fallback', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubGeminiFetch(reply: () => string): Array<{ url: string; init: RequestInit }> {
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const mockFetch = vi.fn(async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://gemini.test/')) {
+        calls.push({ url, init: init as RequestInit });
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: reply() }] } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return realFetch(input, init);
+    });
+    vi.stubGlobal('fetch', mockFetch);
+    return calls;
+  }
+
+  async function startFallbackRelay(reply: () => string = () => 'God is love') {
+    const calls = stubGeminiFetch(reply);
+    const started = await startRelay(
+      {
+        PROVIDER_MODE: 'auto',
+        STT_PROVIDER: 'browser',
+        MT_PROVIDER: 'mock',
+        TTS_PROVIDER: 'browser',
+        GEMINI_API_KEY: 'test-key',
+        GEMINI_BASE_URL: 'https://gemini.test/v1beta',
+      },
+      (cfg) => {
+        cfg.STT_FALLBACK_TIMEOUT_MS = 120;
+      },
+    );
+    return { ...started, calls };
+  }
+
+  it('transcribes host audio when browser STT stays silent and drops late browser results', async () => {
+    const { base, wsBase, calls } = await startFallbackRelay();
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config.sttFallback).toBe(true);
+
+    const created = await createSession(base, { settings: { sourceLang: 'en', dialect: 'msa' } });
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      clientStt: true,
+      sttFallbackAvailable: true,
+      sttFallbackActive: false,
+    });
+
+    // 600 ms of speech then 1 s of silence, with no browser transcript at all.
+    for (let i = 0; i < 15; i++) host.sendPcm(PCM_FRAME);
+    for (let i = 0; i < 25; i++) host.sendPcm(new Int16Array(640));
+
+    expect(await host.waitFor((m) => m.type === 'stt-fallback')).toMatchObject({
+      reason: 'timeout',
+    });
+    const caption = await listener.waitFor((m) => m.type === 'caption', 6000);
+    expect(caption).toMatchObject({
+      source: 'God is love',
+      translations: { ar: 'ترجمة تجريبية: God is love' },
+    });
+
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    const firstCall = calls[0]!;
+    const headers = firstCall.init.headers as Record<string, string>;
+    expect(headers['x-goog-api-key']).toBe('test-key');
+    const body = JSON.parse(String(firstCall.init.body)) as any;
+    const audioPart = body.contents?.[0]?.parts?.[0];
+    expect(audioPart.inlineData.mimeType).toBe('audio/wav');
+    expect(Buffer.from(audioPart.inlineData.data, 'base64').toString('ascii', 0, 4)).toBe('RIFF');
+
+    // Late browser transcripts are ignored once relay transcription is active.
+    host.sendJson({ type: 'transcript', text: 'late browser words', language: 'en' });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(listener.messages.filter((m) => m.type === 'caption')).toHaveLength(1);
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('keeps the Web Speech fast path when browser activity and transcripts arrive', async () => {
+    const { base, wsBase, calls } = await startFallbackRelay(() => 'should not be used');
+    const created = await createSession(base);
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    // Speech arms the fallback timer, but an interim browser result resets it.
+    for (let i = 0; i < 5; i++) host.sendPcm(PCM_FRAME);
+    host.sendJson({ type: 'browser-stt-activity' });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(host.messages.some((m) => m.type === 'stt-fallback')).toBe(false);
+    expect(calls).toHaveLength(0);
+
+    host.sendJson({ type: 'transcript', text: 'Browser fast caption', language: 'en' });
+    const caption = await host.waitFor((m) => m.type === 'caption');
+    expect(caption).toMatchObject({
+      source: 'Browser fast caption',
+      translations: { ar: 'ترجمة تجريبية: Browser fast caption' },
+    });
+
+    // A final transcript also clears buffered audio and resets the timeout.
+    for (let i = 0; i < 5; i++) host.sendPcm(PCM_FRAME);
+    host.sendJson({ type: 'transcript', text: 'Second browser caption', language: 'en' });
+    await host.waitFor((m) => m.type === 'caption' && m.id === 2);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(host.messages.some((m) => m.type === 'stt-fallback')).toBe(false);
+    expect(calls).toHaveLength(0);
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('activates immediately on a browser error and keeps fallback active across host reconnect', async () => {
+    const { base, wsBase, calls } = await startFallbackRelay(() => 'Fallback after error');
+    const created = await createSession(base);
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    host.sendJson({ type: 'browser-stt-error', code: 'not-allowed' });
+    expect(await host.waitFor((m) => m.type === 'stt-fallback')).toMatchObject({ reason: 'error' });
+
+    for (let i = 0; i < 15; i++) host.sendPcm(PCM_FRAME);
+    for (let i = 0; i < 25; i++) host.sendPcm(new Int16Array(640));
+    const caption = await listener.waitFor((m) => m.type === 'caption', 6000);
+    expect(caption.source).toBe('Fallback after error');
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+
+    await host.close();
+    const host2 = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host2.opened;
+    expect(await host2.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      clientStt: true,
+      sttFallbackAvailable: true,
+      sttFallbackActive: true,
+    });
+
+    host2.sendJson({ type: 'end-session' });
+    await host2.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('reports no fallback available when browser STT has no provider credentials', async () => {
+    const { base, wsBase } = await startRelay({
+      PROVIDER_MODE: 'auto',
+      STT_PROVIDER: 'browser',
+      MT_PROVIDER: 'mock',
+      TTS_PROVIDER: 'browser',
+    });
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config.sttFallback).toBe(false);
+
+    const created = await createSession(base);
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      clientStt: true,
+      sttFallbackAvailable: false,
+      sttFallbackActive: false,
+    });
+
+    host.sendJson({ type: 'browser-stt-error', code: 'network' });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(host.messages.some((m) => m.type === 'stt-fallback')).toBe(false);
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
   });
 });
 
