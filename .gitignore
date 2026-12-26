@@ -8,24 +8,62 @@ server/dist/
 *.tsbuildinfo
 
 # Environment (never commit real secrets)
+# .env.example files are the only env files allowed in git.
 .env
 .env.*
+*.local
 !.env.example
 !**/.env.example
 web/.env.local
 server/.env.local
+
+# Keys, certificates and credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.crt
+id_rsa*
+id_ed25519*
+.npmrc
+.yarnrc
+.yarnrc.yml
+.pypirc
+.firebase-admin*.json
+service-account*.json
+*service-account*.json
+serviceAccount*.json
+*serviceAccount*.json
+firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
 
 # Firebase / tooling
 .firebase/
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
-.firebase-admin*.json
-service-account*.json
 
-# Test / coverage
+# Test / coverage / caches
 coverage/
 .vitest/
+.cache/
+.turbo/
+.parcel-cache/
+.eslintcache
+.stylelintcache
+*.pid
+
+# Other build outputs / framework caches
+.next/
+out/
+build/
+.wrangler/
+.vercel/
+.netlify/
 
 # Editors & OS
 .DS_Store

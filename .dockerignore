@@ -19,3 +19,14 @@ PROJECT_NOTES.md
 PROJECT_NOTES.html
 Dockerfile
 .dockerignore
+
+# Key / credential files must never enter the build context
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+service-account*.json
+*service-account*.json
+serviceAccount*.json
+.firebase-admin*.json
