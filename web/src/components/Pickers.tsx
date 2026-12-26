@@ -15,6 +15,8 @@ export interface DialectControlProps {
   value: TargetDialect;
   onChange: (value: TargetDialect) => void;
   disabled?: boolean;
+  /** Optional custom label (defaults to the Arabic translation dialect label). */
+  label?: string;
 }
 
 /** Chip-style source language picker for the host setup screen. */
@@ -96,11 +98,17 @@ export function SourceLangSelect({ value, onChange, disabled, id = 'source-lang'
   );
 }
 
-export function DialectSelect({ value, onChange, disabled, id = 'dialect' }: DialectControlProps & { id?: string }) {
+export function DialectSelect({
+  value,
+  onChange,
+  disabled,
+  label = 'اللهجة العربية',
+  id = 'dialect',
+}: DialectControlProps & { id?: string }) {
   return (
     <div className="field">
       <label className="field-label" htmlFor={id}>
-        اللهجة العربية
+        {label}
       </label>
       <div className="select-wrap">
         <select

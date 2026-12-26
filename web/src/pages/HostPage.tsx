@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   REPORT_LIMITS,
   SOURCE_LANGS,
+  TARGET_DIALECT_IDS,
   WS_CLOSE,
   type CaptionEvent,
   type CreateSessionRequest,
@@ -46,7 +47,12 @@ import type { ReconnectingSocket, RelayConnState, RelayStateInfo } from '../lib/
 import { Banner } from '../components/Banner';
 import { CaptionsFeed } from '../components/CaptionsFeed';
 import { GlossaryEditor } from '../components/GlossaryEditor';
-import { SourceLangChips, SourceLangSelect } from '../components/Pickers';
+import {
+  DialectChips,
+  DialectSelect,
+  SourceLangChips,
+  SourceLangSelect,
+} from '../components/Pickers';
 import { QrPanel } from '../components/QrPanel';
 import {
   IconBook,
@@ -100,6 +106,7 @@ const LS_LANG = 'lat.host.sourceLang';
 const LS_FONT = 'lat.fontSize';
 const LS_GLOSSARY = 'lat.host.glossary';
 const LS_RECORD = 'lat.host.record';
+const LS_SPEAKER_DIALECT = 'lat.host.speakerDialect';
 /** Base Arabic dialect for captions/transcripts (listeners pick their own dialect). */
 const HOST_DIALECT: TargetDialect = 'msa';
 
@@ -134,6 +141,13 @@ function initialSourceLang(): SourceLang {
   return stored && SOURCE_LANGS.some((l) => l.code === stored)
     ? (stored as SourceLang)
     : DEFAULT_SETTINGS.sourceLang;
+}
+
+function initialSpeakerDialect(): TargetDialect {
+  const stored = readStored(LS_SPEAKER_DIALECT);
+  return stored && (TARGET_DIALECT_IDS as readonly string[]).includes(stored)
+    ? (stored as TargetDialect)
+    : 'msa';
 }
 
 function initialFont(): number {
@@ -184,6 +198,8 @@ export default function HostPage() {
 
   const [hostName, setHostName] = useState(() => readStored(LS_NAME) ?? '');
   const [sourceLang, setSourceLang] = useState<SourceLang>(initialSourceLang);
+  /** Spoken Arabic dialect of the speaker (recognition locale + echo/restyle hint). */
+  const [speakerDialect, setSpeakerDialect] = useState<TargetDialect>(initialSpeakerDialect);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
     parseStoredGlossary(readStored(LS_GLOSSARY)),
   );
@@ -474,7 +490,7 @@ export default function HostPage() {
       captureRef.current?.setPaused(pausedRef.current);
       if (clientSttRef.current) {
         if (pausedRef.current) stopBrowserStt();
-        else ensureBrowserStt(settings.sourceLang, settings.dialect)?.start();
+        else ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
       }
       if (endingRef.current) finishSession('host-ended');
     } else if (state === 'connecting' || state === 'reconnecting') {
@@ -503,10 +519,12 @@ export default function HostPage() {
         for (const caption of ev.history) transcriptRef.current.set(caption.id, caption);
         // Browser STT is authoritative from the room state; keep recognition in sync.
         clientSttRef.current = ev.clientStt;
+        if (ev.settings.speakerDialect) setSpeakerDialect(ev.settings.speakerDialect);
         if (ev.clientStt) {
           if (phaseRef.current === 'studio' && !pausedRef.current) {
-            const stt = ensureBrowserStt(ev.settings.sourceLang, ev.settings.dialect);
-            stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang, ev.settings.dialect));
+            const spokenDialect = ev.settings.speakerDialect ?? 'msa';
+            const stt = ensureBrowserStt(ev.settings.sourceLang, spokenDialect);
+            stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang, spokenDialect));
             stt?.start();
           }
         } else {
@@ -521,14 +539,17 @@ export default function HostPage() {
           return next.length > 80 ? next.slice(next.length - 80) : next;
         });
         break;
-      case 'settings':
+      case 'settings': {
         setSettings(ev.settings);
+        const spokenDialect = ev.settings.speakerDialect ?? speakerDialect;
+        if (ev.settings.speakerDialect) setSpeakerDialect(spokenDialect);
         if (clientSttRef.current) {
-          ensureBrowserStt(ev.settings.sourceLang, ev.settings.dialect)?.setLanguage(
-            recognitionLangForSource(ev.settings.sourceLang, ev.settings.dialect),
+          ensureBrowserStt(ev.settings.sourceLang, spokenDialect)?.setLanguage(
+            recognitionLangForSource(ev.settings.sourceLang, spokenDialect),
           );
         }
         break;
+      }
       case 'glossary':
         syncGlossaryFromServer(ev.glossary);
         if (notice?.includes('القاموس')) setNotice(null);
@@ -641,7 +662,7 @@ export default function HostPage() {
 
     // Start browser speech recognition inside the tap's user activation when configured.
     if (useBrowserStt) {
-      ensureBrowserStt(sourceLang, HOST_DIALECT)?.start();
+      ensureBrowserStt(sourceLang, speakerDialect)?.start();
     } else {
       stopBrowserStt();
     }
@@ -675,7 +696,7 @@ export default function HostPage() {
     }
 
     // 3) Reserve the room on the relay.
-    const nextSettings: SessionSettings = { sourceLang, dialect: HOST_DIALECT };
+    const nextSettings: SessionSettings = { sourceLang, dialect: HOST_DIALECT, speakerDialect };
     const nextGlossary = cleanGlossary(glossary);
     const payload: CreateSessionRequest = {
       settings: nextSettings,
@@ -712,6 +733,7 @@ export default function HostPage() {
     hostTokenRef.current = created.hostToken;
     writeStored(LS_NAME, hostName.trim());
     writeStored(LS_LANG, nextSettings.sourceLang);
+    writeStored(LS_SPEAKER_DIALECT, speakerDialect);
     writeStored(LS_GLOSSARY, serializeGlossary(nextGlossary));
 
     const handle: SessionHandle = { ...created, joinUrl: joinUrlFor(created.code), docMirrored: false };
@@ -811,9 +833,10 @@ export default function HostPage() {
 
   function applySettings(next: SessionSettings): void {
     setSettings(next);
+    const spokenDialect = next.speakerDialect ?? speakerDialect;
     if (clientSttRef.current) {
-      ensureBrowserStt(next.sourceLang, next.dialect)?.setLanguage(
-        recognitionLangForSource(next.sourceLang, next.dialect),
+      ensureBrowserStt(next.sourceLang, spokenDialect)?.setLanguage(
+        recognitionLangForSource(next.sourceLang, spokenDialect),
       );
     }
     const sent = relaySocketRef.current?.sendJson({ type: 'update-settings', settings: next }) ?? false;
@@ -843,9 +866,17 @@ export default function HostPage() {
     else recorderRef.current?.resume();
     if (clientSttRef.current) {
       if (next) stopBrowserStt();
-      else if (relay.state === 'open') ensureBrowserStt(settings.sourceLang, settings.dialect)?.start();
+      else if (relay.state === 'open') {
+        ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
+      }
     }
     if (next) setLevel(0);
+  }
+
+  function applySpeakerDialect(next: TargetDialect): void {
+    setSpeakerDialect(next);
+    writeStored(LS_SPEAKER_DIALECT, next);
+    applySettings({ ...settings, speakerDialect: next });
   }
 
   function handleEndSession(): void {
@@ -1012,6 +1043,25 @@ export default function HostPage() {
                 </span>
               </p>
             </div>
+
+            {sourceLang === 'ar' ? (
+              <div className="field">
+                <span className="field-label">لهجة المتحدث العربية (للتعرّف على الكلام)</span>
+                <DialectChips
+                  value={speakerDialect}
+                  onChange={(next) => {
+                    setSpeakerDialect(next);
+                    writeStored(LS_SPEAKER_DIALECT, next);
+                  }}
+                  disabled={starting}
+                />
+                <p className="field-hint">
+                  تخبر المتصفح باللهجة التي يتحدّث بها المحاضر ليضبط التعرّف على الكلام (فصحى/خليجية ←
+                  ar-SA، مصرية ← ar-EG، شامية ← ar-LB، مغاربية ← ar-MA). أما لهجة الترجمة فيختارها كل
+                  مستمع من صفحته.
+                </p>
+              </div>
+            ) : null}
 
             <label className="record-option">
               <input
@@ -1491,12 +1541,24 @@ export default function HostPage() {
                 onChange={(value) => applySettings({ ...settings, sourceLang: value })}
                 disabled={!online || ending}
               />
+              {settings.sourceLang === 'ar' ? (
+                <DialectSelect
+                  id="speaker-dialect"
+                  label="لهجة المتحدث (للتعرّف على الكلام)"
+                  value={settings.speakerDialect ?? speakerDialect}
+                  onChange={applySpeakerDialect}
+                  disabled={!online || ending}
+                />
+              ) : null}
             </div>
             <p className="field-hint field-hint-icon">
               <IconBook size={15} />
               <span>
                 التغييرات تُطبَّق فورًا على الجمل التالية دون قطع الجلسة. اقتباسات الكتاب المقدس تتبع ترجمة فان
                 دايك عند الترجمة إلى العربية، ولكل مستمع اختيار لغة الترجمة واللهجة العربية من صفحته.
+                {settings.sourceLang === 'ar'
+                  ? ' وعند تحدّث المحاضر بلهجة عربية مختلفة عن لهجة المستمع يُعاد صياغة النص وفق لهجة المستمع.'
+                  : ''}
               </span>
             </p>
 
