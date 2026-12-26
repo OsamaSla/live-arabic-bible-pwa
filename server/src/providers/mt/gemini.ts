@@ -1,4 +1,10 @@
-import type { TranslateInput, TranslateResult, TranslatorProvider } from '../types';
+import { SESSION_CONTEXT_LIMITS, type SessionContext } from '@assembly/shared';
+import type {
+  SessionContextInput,
+  TranslateInput,
+  TranslateResult,
+  TranslatorProvider,
+} from '../types';
 import { assertOk, fetchWithTimeout, joinUrl, toError } from '../http';
 import { buildScriptureGuidance } from '../../scripture/vanDyke';
 import type { ScriptureCorpus } from '../../scripture/vanDyke';
@@ -6,7 +12,10 @@ import {
   cleanModelOutput,
   glossaryGuidanceMessage,
   languageLabel,
+  parseSessionContextResponse,
   scriptureGuidanceMessage,
+  sessionContextClassificationMessages,
+  sessionContextGuidanceMessage,
   systemPrompt,
   targetLanguageLabel,
 } from './prompt';
@@ -49,7 +58,7 @@ export class GeminiTranslator implements TranslatorProvider {
       systemParts.push(`Detect the speaker’s language automatically and translate into ${targetName}.`);
     }
 
-    // The Van Dyke corpus and the Arabic glossary apply to the Arabic target only.
+    // The Van Dyke corpus applies to the Arabic target only.
     if (targetLang === 'ar' && this.cfg.scripture) {
       const recentSources = input.context.slice(-2).map((pair) => pair.source);
       const guidance = buildScriptureGuidance([text, ...recentSources], this.cfg.scripture);
@@ -57,14 +66,20 @@ export class GeminiTranslator implements TranslatorProvider {
       if (guidanceMessage) systemParts.push(guidanceMessage);
     }
 
-    if (targetLang === 'ar') {
-      const glossaryMessage = glossaryGuidanceMessage(input.glossary);
-      if (glossaryMessage) systemParts.push(glossaryMessage);
-    }
+    // Session context + rolling last 3 translated sentences + glossary are
+    // injected into every translation request.
+    const contextMessage = sessionContextGuidanceMessage(
+      input.sessionContext,
+      input.recentTranslations ?? input.context.slice(-3).map((pair) => pair.translation),
+    );
+    if (contextMessage) systemParts.push(contextMessage);
+
+    const glossaryMessage = glossaryGuidanceMessage(input.glossary, targetLang);
+    if (glossaryMessage) systemParts.push(glossaryMessage);
 
     // Recent source→translation turns give the model terminology and pronoun context.
     const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-    for (const pair of input.context.slice(-4)) {
+    for (const pair of input.context.slice(-3)) {
       contents.push({ role: 'user', parts: [{ text: pair.source }] });
       contents.push({ role: 'model', parts: [{ text: pair.translation }] });
     }
@@ -117,5 +132,47 @@ export class GeminiTranslator implements TranslatorProvider {
       throw new Error(`Gemini translation returned an empty response${reason}`);
     }
     return { text: translated };
+  }
+
+  /** Lightweight background classification of the active biblical topic/passage. */
+  async classifySessionContext(input: SessionContextInput): Promise<SessionContext | null> {
+    const utterances = input.utterances.slice(-SESSION_CONTEXT_LIMITS.recentUtterances);
+    if (utterances.length === 0) return null;
+    const messages = sessionContextClassificationMessages(input);
+    const base = (this.cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+    const url = joinUrl(base, `/models/${encodeURIComponent(this.cfg.model)}:generateContent`);
+    const res = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': this.cfg.apiKey ?? '',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: messages.system }] },
+          contents: [{ role: 'user', parts: [{ text: messages.user }] }],
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 320,
+            topP: 0.9,
+          },
+        }),
+      },
+      this.cfg.timeoutMs,
+      input.signal,
+    );
+    await assertOk(res, 'Gemini context classification');
+    let body: GeminiResponse;
+    try {
+      body = (await res.json()) as GeminiResponse;
+    } catch (err) {
+      throw new Error(`Gemini context classification returned invalid JSON: ${toError(err).message}`);
+    }
+    if (body.promptFeedback?.blockReason) return null;
+    const raw = (body.candidates?.[0]?.content?.parts ?? [])
+      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .join('');
+    return parseSessionContextResponse(raw);
   }
 }

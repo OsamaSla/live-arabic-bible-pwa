@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { CaptionEvent, SessionSettings, TargetDialect, TargetLang } from '@assembly/shared';
+import type {
+  CaptionEvent,
+  GlossaryEntry,
+  SessionContext,
+  SessionSettings,
+  TargetDialect,
+  TargetLang,
+} from '@assembly/shared';
 import { TranslationPipeline } from '../src/pipeline/TranslationPipeline';
 import type {
+  SessionContextInput,
   SttProvider,
   SttStream,
   SttStreamOptions,
@@ -39,12 +47,21 @@ class FakeStt implements SttProvider {
 class FakeMt implements TranslatorProvider {
   readonly name = 'fake-mt';
   calls: TranslateInput[] = [];
+  contextInputs: SessionContextInput[] = [];
 
-  constructor(private readonly handler: (input: TranslateInput) => Promise<string> = async (i) => `ع:${i.text}`) {}
+  constructor(
+    private readonly handler: (input: TranslateInput) => Promise<string> = async (i) => `ع:${i.text}`,
+    private readonly classifier?: (input: SessionContextInput) => Promise<SessionContext | null>,
+  ) {}
 
   async translate(input: TranslateInput): Promise<{ text: string }> {
     this.calls.push(input);
     return { text: await this.handler(input) };
+  }
+
+  async classifySessionContext(input: SessionContextInput): Promise<SessionContext | null> {
+    this.contextInputs.push(input);
+    return this.classifier ? this.classifier(input) : null;
   }
 }
 
@@ -71,25 +88,30 @@ interface Harness {
   audio: Array<{ pcm: Int16Array; sampleRate: number }>;
   errors: Array<{ stage: string; message: string }>;
   dropped: string[];
+  sessionContexts: SessionContext[];
 }
 
 async function setup(options: {
   settings?: SessionSettings;
   maxBacklog?: number;
   mtHandler?: (input: TranslateInput) => Promise<string>;
+  mtClassifier?: (input: SessionContextInput) => Promise<SessionContext | null>;
+  glossary?: GlossaryEntry[];
   ttsFailOn?: string;
   listenerPrefs?: () => ReadonlyArray<{ lang: TargetLang; dialect: TargetDialect }>;
 } = {}): Promise<Harness> {
   const stt = new FakeStt();
-  const mt = new FakeMt(options.mtHandler);
+  const mt = new FakeMt(options.mtHandler, options.mtClassifier);
   const tts = new FakeTts(options.ttsFailOn);
   const captions: CaptionEvent[] = [];
   const audio: Array<{ pcm: Int16Array; sampleRate: number }> = [];
   const errors: Array<{ stage: string; message: string }> = [];
   const dropped: string[] = [];
+  const sessionContexts: SessionContext[] = [];
   const pipeline = new TranslationPipeline({
     providers: { stt, mt, tts },
     settings: options.settings ?? { sourceLang: 'en', dialect: 'msa' },
+    ...(options.glossary ? { glossary: options.glossary } : {}),
     maxBacklog: options.maxBacklog ?? 3,
     now: () => 1_700_000_000_000,
     ...(options.listenerPrefs ? { listenerPrefs: options.listenerPrefs } : {}),
@@ -98,10 +120,11 @@ async function setup(options: {
       onAudio: (pcm, sampleRate) => audio.push({ pcm, sampleRate }),
       onError: (err, stage) => errors.push({ stage, message: err.message }),
       onDropped: (_reason, text) => dropped.push(text),
+      onSessionContext: (context) => sessionContexts.push(context),
     },
   });
   await pipeline.start();
-  return { pipeline, stt, mt, tts, captions, audio, errors, dropped };
+  return { pipeline, stt, mt, tts, captions, audio, errors, dropped, sessionContexts };
 }
 
 const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -344,6 +367,162 @@ describe('TranslationPipeline', () => {
     await flush();
     expect(h.stt.audioFrames).toHaveLength(1);
     expect(h.captions).toHaveLength(0);
+  });
+
+  it('detects biblical context in the background after 3 utterances and refreshes every 9', async () => {
+    let resolveFirst: ((context: SessionContext) => void) | null = null;
+    const h = await setup({
+      glossary: [{ term: 'grace', arabic: 'النعمة' }],
+      mtClassifier: async (input) => {
+        if (input.utterances.length === 3) {
+          return new Promise<SessionContext>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return { topic: 'الرجاء', passage: 'رومية ٥ :١', keyTerms: ['الرجاء'], summary: 'موضوع جديد' };
+      },
+    });
+    for (let i = 1; i <= 3; i += 1) {
+      h.stt.emit(`Sentence ${i}.`, 'en');
+      await flush();
+      await flush();
+    }
+    // Captions are not blocked while the classifier is still in flight.
+    expect(h.captions.map((c) => c.source)).toEqual(['Sentence 1.', 'Sentence 2.', 'Sentence 3.']);
+    expect(h.mt.contextInputs).toHaveLength(1);
+    expect(h.mt.contextInputs[0]?.utterances).toEqual(['Sentence 1.', 'Sentence 2.', 'Sentence 3.']);
+    expect(h.mt.contextInputs[0]?.language).toBe('en');
+    expect(h.mt.contextInputs[0]?.glossary).toEqual([{ term: 'grace', arabic: 'النعمة' }]);
+    expect(h.mt.calls[2]?.sessionContext).toBeUndefined();
+    expect(h.sessionContexts).toHaveLength(0);
+
+    const context: SessionContext = {
+      topic: 'محبة الله',
+      passage: 'يوحنا ٣ :١٦',
+      keyTerms: ['المحبة'],
+      summary: 'تعليم عن محبة الله.',
+    };
+    resolveFirst!(context);
+    await flush();
+    await flush();
+    expect(h.sessionContexts).toEqual([context]);
+    expect(h.pipeline.getSessionContext()).toEqual(context);
+
+    // The next translation receives sessionContext, the last 3 translated sentences and the glossary.
+    h.stt.emit('Sentence 4.', 'en');
+    await flush();
+    await flush();
+    const fourth = h.mt.calls.find((c) => c.text === 'Sentence 4.');
+    expect(fourth?.sessionContext).toEqual(context);
+    expect(fourth?.recentTranslations).toEqual([
+      'ع:Sentence 1.',
+      'ع:Sentence 2.',
+      'ع:Sentence 3.',
+    ]);
+    expect(fourth?.glossary).toEqual([{ term: 'grace', arabic: 'النعمة' }]);
+
+    // Utterances 5..11 do not retrigger; utterance 12 does (~9 utterances later).
+    for (let i = 5; i <= 11; i += 1) {
+      h.stt.emit(`Sentence ${i}.`, 'en');
+      await flush();
+      await flush();
+    }
+    expect(h.mt.contextInputs).toHaveLength(1);
+    h.stt.emit('Sentence 12.', 'en');
+    await flush();
+    await flush();
+    await flush();
+    expect(h.mt.contextInputs).toHaveLength(2);
+    expect(h.mt.contextInputs[1]?.utterances).toEqual([
+      'Sentence 7.',
+      'Sentence 8.',
+      'Sentence 9.',
+      'Sentence 10.',
+      'Sentence 11.',
+      'Sentence 12.',
+    ]);
+    expect(h.mt.contextInputs[1]?.previous).toEqual(context);
+
+    h.stt.emit('Sentence 13.', 'en');
+    await flush();
+    await flush();
+    expect(h.mt.calls.find((c) => c.text === 'Sentence 13.')?.sessionContext?.topic).toBe('الرجاء');
+    expect(h.sessionContexts).toHaveLength(2);
+  });
+
+  it('resets context and rolling translations, ignores stale classification, and re-detects', async () => {
+    const inputs: SessionContextInput[] = [];
+    let firstResolve: ((context: SessionContext) => void) | null = null;
+    const h = await setup({
+      mtClassifier: (input) => {
+        inputs.push(input);
+        if (inputs.length === 1) {
+          return new Promise<SessionContext>((resolve) => {
+            firstResolve = resolve;
+          });
+        }
+        return Promise.resolve({
+          topic: 'موضوع جديد',
+          passage: '',
+          keyTerms: ['الإيمان'],
+          summary: 'بعد إعادة الضبط',
+        });
+      },
+    });
+    for (const text of ['Old 1', 'Old 2', 'Old 3']) {
+      h.stt.emit(text, 'en');
+      await flush();
+      await flush();
+    }
+    expect(inputs).toHaveLength(1);
+    h.pipeline.resetSessionContext();
+    firstResolve!({
+      topic: 'قديم',
+      passage: 'يوحنا ١',
+      keyTerms: ['قديم'],
+      summary: 'قديم',
+    });
+    await flush();
+    await flush();
+    // Stale background result is ignored after reset.
+    expect(h.pipeline.getSessionContext()).toBeNull();
+    expect(h.sessionContexts).toHaveLength(0);
+
+    h.stt.emit('Fresh 1', 'en');
+    await flush();
+    await flush();
+    const freshFirst = h.mt.calls.find((c) => c.text === 'Fresh 1');
+    expect(freshFirst?.sessionContext).toBeUndefined();
+    expect(freshFirst?.recentTranslations).toBeUndefined();
+
+    for (const text of ['Fresh 2', 'Fresh 3']) {
+      h.stt.emit(text, 'en');
+      await flush();
+      await flush();
+    }
+    await flush();
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]?.utterances).toEqual(['Fresh 1', 'Fresh 2', 'Fresh 3']);
+    expect(inputs[1]?.previous).toBeNull();
+    expect(h.pipeline.getSessionContext()?.topic).toBe('موضوع جديد');
+    expect(h.sessionContexts).toHaveLength(1);
+  });
+
+  it('keeps captions flowing when background classification fails', async () => {
+    const h = await setup({
+      mtClassifier: async () => {
+        throw new Error('classifier unavailable');
+      },
+    });
+    for (const text of ['One', 'Two', 'Three', 'Four']) {
+      h.stt.emit(text, 'en');
+      await flush();
+      await flush();
+    }
+    expect(h.captions.map((c) => c.source)).toEqual(['One', 'Two', 'Three', 'Four']);
+    expect(h.errors).toEqual([]);
+    expect(h.sessionContexts).toHaveLength(0);
+    expect(h.pipeline.getSessionContext()).toBeNull();
   });
 
   it('ignores empty transcripts and includes detected language on captions', async () => {

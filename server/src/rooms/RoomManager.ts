@@ -12,6 +12,7 @@ import {
   type RoomEndedEvent,
   type RoomStateEvent,
   type ServerEvent,
+  type SessionContext,
   type SessionInfo,
   type SessionSettings,
   type TargetDialect,
@@ -68,6 +69,8 @@ interface Room {
   hostAudioSeen: boolean;
   /** True once the host switches to chunked REST transcription (mobile / silent Web Speech). */
   chunkSttActive: boolean;
+  /** Background-detected biblical context for this session (in-memory only). */
+  sessionContext: SessionContext | null;
   /** Last authoritative host/relay transcript for duplicate suppression. */
   lastHostTranscriptText: string;
   lastHostTranscriptAt: number;
@@ -187,6 +190,7 @@ export class RoomManager {
       sttFallback: null,
       hostAudioSeen: false,
       chunkSttActive: false,
+      sessionContext: null,
       lastHostTranscriptText: '',
       lastHostTranscriptAt: 0,
       lastServerTranscriptText: '',
@@ -389,6 +393,19 @@ export class RoomManager {
         },
         onDropped: (reason, text) => {
           this.deps.logger.debug('TTS skipped', { code: room.code, reason, chars: text.length });
+        },
+        onSessionContext: (context) => {
+          if (this.rooms.get(room.code) !== room) return;
+          const cloned: SessionContext = { ...context, keyTerms: [...context.keyTerms] };
+          room.sessionContext = cloned;
+          // Host-only visibility; never persist or log the context text.
+          this.send(room.host, { type: 'session-context', context: cloned });
+          this.deps.logger.info('Session context updated', {
+            code: room.code,
+            hasTopic: cloned.topic.length > 0,
+            hasPassage: cloned.passage.length > 0,
+            keyTerms: cloned.keyTerms.length,
+          });
         },
       },
     });
@@ -593,6 +610,17 @@ export class RoomManager {
     this.broadcast(room, { type: 'glossary', glossary: room.glossary.map((entry) => ({ ...entry })) });
     room.pipeline?.setGlossary(room.glossary);
     this.deps.logger.info('Room glossary updated', { code, entries: room.glossary.length });
+    return true;
+  }
+
+  /** Host clears the detected biblical context; the next 3 utterances re-detect it. */
+  resetSessionContext(code: string, ws: WebSocket): boolean {
+    const room = this.rooms.get(code);
+    if (!room || room.host !== ws) return false;
+    room.sessionContext = null;
+    room.pipeline?.resetSessionContext();
+    this.send(room.host, { type: 'session-context', context: null, cleared: true });
+    this.deps.logger.info('Session context reset', { code });
     return true;
   }
 
@@ -806,6 +834,14 @@ export class RoomManager {
       sttFallbackAvailable: room.sttFallback !== null,
       /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */
       clientTts: this.deps.providers.tts.name === 'browser',
+      // Detected biblical context is visible to the host only.
+      ...(role === 'host'
+        ? {
+            sessionContext: room.sessionContext
+              ? { ...room.sessionContext, keyTerms: [...room.sessionContext.keyTerms] }
+              : null,
+          }
+        : {}),
     };
   }
 

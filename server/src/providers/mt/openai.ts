@@ -1,4 +1,10 @@
-import type { TranslateInput, TranslateResult, TranslatorProvider } from '../types';
+import { SESSION_CONTEXT_LIMITS, type SessionContext } from '@assembly/shared';
+import type {
+  SessionContextInput,
+  TranslateInput,
+  TranslateResult,
+  TranslatorProvider,
+} from '../types';
 import { assertOk, fetchWithTimeout, joinUrl, toError } from '../http';
 import type { ScriptureCorpus } from '../../scripture/vanDyke';
 import { buildScriptureGuidance } from '../../scripture/vanDyke';
@@ -6,7 +12,10 @@ import {
   cleanModelOutput,
   glossaryGuidanceMessage,
   languageLabel,
+  parseSessionContextResponse,
   scriptureGuidanceMessage,
+  sessionContextClassificationMessages,
+  sessionContextGuidanceMessage,
   systemPrompt,
   targetLanguageLabel,
 } from './prompt';
@@ -56,12 +65,16 @@ export class OpenAiTranslator implements TranslatorProvider {
       if (guidanceMessage) messages.push({ role: 'system', content: guidanceMessage });
     }
 
-    if (targetLang === 'ar') {
-      const glossaryMessage = glossaryGuidanceMessage(input.glossary);
-      if (glossaryMessage) messages.push({ role: 'system', content: glossaryMessage });
-    }
+    const contextMessage = sessionContextGuidanceMessage(
+      input.sessionContext,
+      input.recentTranslations ?? input.context.slice(-3).map((pair) => pair.translation),
+    );
+    if (contextMessage) messages.push({ role: 'system', content: contextMessage });
 
-    for (const pair of input.context.slice(-4)) {
+    const glossaryMessage = glossaryGuidanceMessage(input.glossary, targetLang);
+    if (glossaryMessage) messages.push({ role: 'system', content: glossaryMessage });
+
+    for (const pair of input.context.slice(-3)) {
       messages.push({ role: 'user', content: pair.source });
       messages.push({ role: 'assistant', content: pair.translation });
     }
@@ -96,5 +109,42 @@ export class OpenAiTranslator implements TranslatorProvider {
     const translated = typeof raw === 'string' ? cleanModelOutput(raw) : '';
     if (!translated) throw new Error('OpenAI translation returned an empty response');
     return { text: translated };
+  }
+
+  /** Lightweight background classification of the active biblical topic/passage. */
+  async classifySessionContext(input: SessionContextInput): Promise<SessionContext | null> {
+    const utterances = input.utterances.slice(-SESSION_CONTEXT_LIMITS.recentUtterances);
+    if (utterances.length === 0) return null;
+    const prompt = sessionContextClassificationMessages(input);
+    const res = await fetchWithTimeout(
+      joinUrl(this.cfg.baseUrl, 'chat/completions'),
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.cfg.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: this.cfg.model,
+          temperature: 0,
+          max_tokens: 320,
+          messages: [
+            { role: 'system', content: prompt.system },
+            { role: 'user', content: prompt.user },
+          ],
+        }),
+      },
+      this.cfg.timeoutMs,
+      input.signal,
+    );
+    await assertOk(res, 'OpenAI context classification');
+    let body: { choices?: Array<{ message?: { content?: unknown } }> };
+    try {
+      body = (await res.json()) as typeof body;
+    } catch (err) {
+      throw new Error(`OpenAI context classification returned invalid JSON: ${toError(err).message}`);
+    }
+    const raw = body.choices?.[0]?.message?.content;
+    return typeof raw === 'string' ? parseSessionContextResponse(raw) : null;
   }
 }

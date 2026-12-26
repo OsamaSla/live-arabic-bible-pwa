@@ -1,7 +1,9 @@
 import {
   AUDIO_IN_SAMPLE_RATE,
+  SESSION_CONTEXT_LIMITS,
   type CaptionEvent,
   type GlossaryEntry,
+  type SessionContext,
   type SessionSettings,
   type TargetDialect,
   type TargetLang,
@@ -20,6 +22,8 @@ export interface PipelineCallbacks {
   onError(error: Error, stage: 'stt' | 'mt' | 'tts'): void;
   /** Called when a caption's TTS was skipped to protect real-time latency. */
   onDropped?(reason: 'backlog', text: string): void;
+  /** Called when the background classifier detects/updates the session context. */
+  onSessionContext?(context: SessionContext): void;
 }
 
 export interface PipelineDeps {
@@ -87,6 +91,15 @@ export class TranslationPipeline {
 
   private readonly contexts = new Map<string, TranslationContextPair[]>();
   private nextCaptionId = 0;
+
+  /** Per-session background-detected biblical context (not persisted). */
+  private sessionContext: SessionContext | null = null;
+  private readonly recentUtterances: string[] = [];
+  private utteranceCount = 0;
+  private nextContextAt: number = SESSION_CONTEXT_LIMITS.initialAfterUtterances;
+  private classifyingContext = false;
+  private contextToken = 0;
+  private contextResetGeneration = 0;
 
   private readonly stats = {
     segmentsIn: 0,
@@ -167,6 +180,29 @@ export class TranslationPipeline {
     this.glossary = next.map((entry) => ({ ...entry }));
   }
 
+  /** Current detected context (tests / callers). */
+  getSessionContext(): SessionContext | null {
+    return this.sessionContext
+      ? { ...this.sessionContext, keyTerms: [...this.sessionContext.keyTerms] }
+      : null;
+  }
+
+  /**
+   * Host reset: clears the detected context, rolling translation context and
+   * recent utterances so the next 3 utterances trigger fresh classification.
+   * Any in-flight classification result is ignored.
+   */
+  resetSessionContext(): void {
+    this.sessionContext = null;
+    this.recentUtterances.length = 0;
+    this.utteranceCount = 0;
+    this.nextContextAt = SESSION_CONTEXT_LIMITS.initialAfterUtterances;
+    this.contexts.clear();
+    this.contextResetGeneration += 1;
+    this.contextToken += 1;
+    this.classifyingContext = false;
+  }
+
   private async restartStream(): Promise<void> {
     if (this.closed) return;
     const old = this.stream;
@@ -183,6 +219,8 @@ export class TranslationPipeline {
     if (this.closed) return;
     this.closed = true;
     this.streamGeneration += 1;
+    this.contextToken += 1;
+    this.classifyingContext = false;
     this.abort.abort();
     this.queue = [];
     const stream = this.stream;
@@ -267,6 +305,7 @@ export class TranslationPipeline {
   } | null> {
     const tasks = this.targetTasks();
     const speakerDialect: TargetDialect = this.settings.speakerDialect ?? 'msa';
+    const contextGeneration = this.contextResetGeneration;
     const results = await Promise.all(
       tasks.map(async (task): Promise<TranslationTask & { text: string }> => {
         try {
@@ -278,15 +317,29 @@ export class TranslationPipeline {
               return { ...task, text };
             }
           }
+          const recent = (this.contexts.get(task.ctxKey) ?? []).slice(
+            -SESSION_CONTEXT_LIMITS.rollingTranslatedSentences,
+          );
           const result = await this.deps.providers.mt.translate({
             text,
             ...(language ? { language } : {}),
             targetLang: task.targetLang,
             dialect: task.dialect,
-            ...(task.targetLang === 'ar' && this.glossary.length > 0
+            ...(this.glossary.length > 0
               ? { glossary: this.glossary.map((entry) => ({ ...entry })) }
               : {}),
-            context: (this.contexts.get(task.ctxKey) ?? []).slice(-4),
+            context: recent,
+            ...(this.sessionContext
+              ? {
+                  sessionContext: {
+                    ...this.sessionContext,
+                    keyTerms: [...this.sessionContext.keyTerms],
+                  },
+                }
+              : {}),
+            ...(recent.length > 0
+              ? { recentTranslations: recent.map((pair) => pair.translation) }
+              : {}),
             signal: this.abort.signal,
           });
           const translated = result.text.trim();
@@ -308,10 +361,13 @@ export class TranslationPipeline {
       any = true;
       if (result.variant) arabicVariants[result.dialect] = result.text;
       else translations[result.targetLang] = result.text;
-      const list = this.contexts.get(result.ctxKey) ?? [];
-      list.push({ source: text, translation: result.text });
-      if (list.length > 8) list.shift();
-      this.contexts.set(result.ctxKey, list);
+      // Do not repopulate rolling context if the host reset it mid-request.
+      if (contextGeneration === this.contextResetGeneration) {
+        const list = this.contexts.get(result.ctxKey) ?? [];
+        list.push({ source: text, translation: result.text });
+        if (list.length > 8) list.shift();
+        this.contexts.set(result.ctxKey, list);
+      }
     }
     if (!any) return null;
     return {
@@ -333,6 +389,7 @@ export class TranslationPipeline {
 
         const translated = await this.translateSegment(item.text, language);
         if (this.closed) break;
+        this.noteFinalizedUtterance(item.text);
         if (!translated) continue;
 
         const arabic = translated.translations.ar ?? '';
@@ -377,6 +434,59 @@ export class TranslationPipeline {
       }
     } finally {
       this.draining = false;
+    }
+  }
+
+  /** Records a finalized utterance and schedules background topic detection. */
+  private noteFinalizedUtterance(text: string): void {
+    const clean = text.trim();
+    if (!clean || this.closed) return;
+    const classifier = this.deps.providers.mt.classifySessionContext;
+    if (!classifier) return;
+    this.recentUtterances.push(clean);
+    if (this.recentUtterances.length > SESSION_CONTEXT_LIMITS.recentUtterances) {
+      this.recentUtterances.shift();
+    }
+    this.utteranceCount += 1;
+    if (this.utteranceCount >= this.nextContextAt && !this.classifyingContext) {
+      this.nextContextAt = this.utteranceCount + SESSION_CONTEXT_LIMITS.refreshEveryUtterances;
+      void this.classifyContext();
+    }
+  }
+
+  private async classifyContext(): Promise<void> {
+    const mt = this.deps.providers.mt;
+    const classifier = mt.classifySessionContext;
+    if (!classifier || this.closed) return;
+    const token = ++this.contextToken;
+    this.classifyingContext = true;
+    const language = this.settings.sourceLang !== 'auto' ? this.settings.sourceLang : undefined;
+    try {
+      const context = await classifier.call(mt, {
+        utterances: [...this.recentUtterances],
+        ...(language ? { language } : {}),
+        glossary: this.glossary.map((entry) => ({ ...entry })),
+        previous: this.sessionContext
+          ? { ...this.sessionContext, keyTerms: [...this.sessionContext.keyTerms] }
+          : null,
+        signal: this.abort.signal,
+      });
+      if (this.closed || token !== this.contextToken || !context) return;
+      this.sessionContext = context;
+      this.deps.callbacks.onSessionContext?.(context);
+      this.logger?.info('Session context updated', {
+        hasTopic: context.topic.length > 0,
+        hasPassage: context.passage.length > 0,
+        keyTerms: context.keyTerms.length,
+      });
+    } catch (err) {
+      if (!this.closed && token === this.contextToken) {
+        this.logger?.debug('Session context classification failed', {
+          message: toError(err).message.slice(0, 200),
+        });
+      }
+    } finally {
+      if (token === this.contextToken) this.classifyingContext = false;
     }
   }
 

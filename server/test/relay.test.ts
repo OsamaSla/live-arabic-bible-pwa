@@ -1033,6 +1033,59 @@ describe('Relay server STT fallback', () => {
     await host.waitFor((m) => m.type === 'room-ended');
   });
 
+  it('broadcasts biblical context to the host only and supports reset/re-detection', async () => {
+    const { base, wsBase } = await startFallbackRelay(() => 'unused');
+    const created = await createSession(base, { settings: { sourceLang: 'en', dialect: 'msa' } });
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    const initialState = await host.waitFor((m) => m.type === 'room-state');
+    expect(initialState.sessionContext).toBeNull();
+
+    for (const [index, text] of [
+      'God is love and John 3:16 explains it.',
+      'Grace and faith carry this teaching.',
+      'John 3:16 shows the love of God.',
+    ].entries()) {
+      host.sendJson({ type: 'transcript', text, language: 'en' });
+      await host.waitFor((m) => m.type === 'caption' && m.id === index + 1);
+    }
+    const contextEvent = await host.waitFor((m) => m.type === 'session-context' && m.context !== null);
+    expect(contextEvent.context).toMatchObject({
+      topic: 'محبة الله',
+      passage: 'يوحنا ٣ :١٦',
+      keyTerms: expect.arrayContaining(['المحبة']),
+    });
+    // Listeners never receive the host-only context event.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(listener.messages.some((m) => m.type === 'session-context')).toBe(false);
+
+    // Reconnecting host receives the current context in room-state.
+    await host.close();
+    const host2 = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host2.opened;
+    const resumed = await host2.waitFor((m) => m.type === 'room-state');
+    expect(resumed.sessionContext).toMatchObject({
+      topic: 'محبة الله',
+      passage: 'يوحنا ٣ :١٦',
+    });
+
+    host2.sendJson({ type: 'reset-session-context' });
+    const cleared = await host2.waitFor((m) => m.type === 'session-context' && m.context === null);
+    expect(cleared.cleared).toBe(true);
+    for (const [index, text] of ['Fresh teaching one.', 'Fresh teaching two.', 'Fresh teaching three.'].entries()) {
+      host2.sendJson({ type: 'transcript', text, language: 'en' });
+      await host2.waitFor((m) => m.type === 'caption' && m.id === index + 4);
+    }
+    const redetected = await host2.waitFor((m) => m.type === 'session-context' && m.context !== null);
+    expect(redetected.context).toMatchObject({ topic: 'تعليم من الكتاب المقدس' });
+
+    host2.sendJson({ type: 'end-session' });
+    await host2.waitFor((m) => m.type === 'room-ended');
+  });
+
   it('rejects chunk transcription with bad auth, invalid payloads, or no fallback provider', async () => {
     const { base, calls } = await startFallbackRelay(() => 'never used');
     const created = await createSession(base);

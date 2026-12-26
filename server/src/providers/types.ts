@@ -1,4 +1,4 @@
-import type { GlossaryEntry, TargetDialect, TargetLang } from '@assembly/shared';
+import type { GlossaryEntry, SessionContext, TargetDialect, TargetLang } from '@assembly/shared';
 
 /** ---------- STT ---------- */
 
@@ -57,10 +57,14 @@ export interface TranslateInput {
   /** Target language for the translation (default 'ar'). */
   targetLang?: TargetLang;
   dialect: TargetDialect;
-  /** Host's custom terms/names with preferred Arabic renderings (Arabic target only). */
+  /** Host's custom terms/names with preferred Arabic renderings (injected into every request). */
   glossary?: GlossaryEntry[];
-  /** Previous source→translation pairs for terminology/pronoun consistency. */
+  /** Previous source→translation pairs for terminology/pronoun consistency (last 3). */
   context: TranslationContextPair[];
+  /** Background-detected biblical topic/passage/key terms for this session. */
+  sessionContext?: SessionContext;
+  /** Rolling last 3 translated sentences (same target bucket), most recent last. */
+  recentTranslations?: string[];
   signal?: AbortSignal;
 }
 
@@ -69,9 +73,27 @@ export interface TranslateResult {
   text: string;
 }
 
+/** Input for the lightweight background topic/passage classifier. */
+export interface SessionContextInput {
+  /** Recent finalized source utterances, oldest first (bounded by the pipeline). */
+  utterances: string[];
+  /** Known source language code, when not auto. */
+  language?: string;
+  glossary: GlossaryEntry[];
+  /** Previously detected context, so updates can refine rather than restart. */
+  previous?: SessionContext | null;
+  signal?: AbortSignal;
+}
+
 export interface TranslatorProvider {
   readonly name: string;
   translate(input: TranslateInput): Promise<TranslateResult>;
+  /**
+   * Optional lightweight background classification of the active biblical
+   * subject, likely passage and core vocabulary. Must not be awaited by the
+   * live caption path.
+   */
+  classifySessionContext?(input: SessionContextInput): Promise<SessionContext | null>;
 }
 
 /** ---------- TTS ---------- */

@@ -349,6 +349,30 @@ export interface CaptionEvent {
   audio: boolean;
 }
 
+/**
+ * Background-detected biblical context for one live session. Derived from
+ * finalized utterances only; never persisted to Firestore or logs.
+ */
+export interface SessionContext {
+  topic: string;
+  passage: string;
+  keyTerms: string[];
+  summary: string;
+}
+
+export const SESSION_CONTEXT_LIMITS = {
+  topic: 80,
+  passage: 80,
+  summary: 240,
+  keyTerms: 12,
+  keyTermLength: 60,
+  initialAfterUtterances: 3,
+  refreshEveryUtterances: 9,
+  recentUtterances: 6,
+  rollingTranslatedSentences: 3,
+  glossaryMaxTerms: 30,
+} as const;
+
 export interface RoomStateEvent {
   type: 'room-state';
   code: string;
@@ -373,6 +397,16 @@ export interface RoomStateEvent {
   /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */
   clientTts: boolean;
   hostName?: string | null;
+  /** Current background-detected biblical context (host reconnect), or null before detection. */
+  sessionContext?: SessionContext | null;
+}
+
+/** Sent to the host when the background topic/passage detection updates or is reset. */
+export interface SessionContextEvent {
+  type: 'session-context';
+  context: SessionContext | null;
+  /** True when the host cleared the context to restart detection after a topic switch. */
+  cleared?: boolean;
 }
 
 /** Broadcast whenever the host changes the custom glossary. */
@@ -442,7 +476,8 @@ export type ServerEvent =
   | DialectAckEvent
   | RoomEndedEvent
   | ErrorEvent
-  | SttFallbackEvent;
+  | SttFallbackEvent
+  | SessionContextEvent;
 
 /** Host → server control messages. Binary frames are raw PCM16 @ 16 kHz. */
 export type HostCommand =
@@ -463,6 +498,8 @@ export type HostCommand =
    * fallback timer armed only while Web Speech is actually emitting results.
    */
   | { type: 'browser-stt-activity' }
+  /** Clear the detected biblical context and re-detect from the next utterances. */
+  | { type: 'reset-session-context' }
   | { type: 'end-session' };
 
 /** Listener → server control messages. */

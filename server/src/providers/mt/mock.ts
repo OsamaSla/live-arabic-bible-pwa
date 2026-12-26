@@ -1,5 +1,10 @@
-import type { TargetLang } from '@assembly/shared';
-import type { TranslateInput, TranslateResult, TranslatorProvider } from '../types';
+import type { SessionContext, TargetLang } from '@assembly/shared';
+import type {
+  SessionContextInput,
+  TranslateInput,
+  TranslateResult,
+  TranslatorProvider,
+} from '../types';
 import { DEMO_PHRASES } from '../mock-data';
 
 function normalize(text: string): string {
@@ -43,5 +48,25 @@ export class MockTranslator implements TranslatorProvider {
     if (target === 'en') return Promise.resolve({ text: `[en] ${text}` });
     if (target === 'de') return Promise.resolve({ text: `[de] ${text}` });
     return Promise.resolve({ text: `[he] ${text}` });
+  }
+
+  /** Deterministic demo context so the host studio pill/reset works locally. */
+  classifySessionContext(input: SessionContextInput): Promise<SessionContext | null> {
+    const text = input.utterances.join(' ').trim();
+    if (!text) return Promise.resolve(null);
+    const passage = /John\s*3:16|يوحنا\s*٣\s*:\s*١٦/i.test(text) ? 'يوحنا ٣ :١٦' : '';
+    const topic = /love|محبة/i.test(text) ? 'محبة الله' : 'تعليم من الكتاب المقدس';
+    const keyTerms: string[] = [];
+    if (/love|محبة/i.test(text)) keyTerms.push('المحبة');
+    if (/grace|نعمة/i.test(text)) keyTerms.push('النعمة');
+    if (/faith|إيمان/i.test(text)) keyTerms.push('الإيمان');
+    if (/pray|صلاة/i.test(text)) keyTerms.push('الصلاة');
+    if (keyTerms.length === 0) keyTerms.push('الإنجيل');
+    return Promise.resolve({
+      topic,
+      passage,
+      keyTerms,
+      summary: 'سياق تجريبي مستنتج من كلام المحاضر في الجلسة.',
+    });
   }
 }
