@@ -140,6 +140,7 @@ export interface SpeechRecognitionLike {
   continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
+  onstart: (() => void) | null;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
@@ -159,13 +160,22 @@ export function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
+export type BrowserSttErrorCode =
+  | 'not-allowed'
+  | 'service-not-allowed'
+  | 'audio-capture'
+  | 'language-not-supported'
+  | 'network'
+  | 'start-failed';
+
 export interface BrowserSttHandlers {
   /** Called with each final utterance; language is exposed via `stt.lang`. */
   onFinal: (text: string) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, code?: BrowserSttErrorCode) => void;
 }
 
 const STT_RESTART_DELAY_MS = 300;
+const MAX_START_FAILURES = 4;
 
 /**
  * Host-side speech recognition using the browser Web Speech API.
@@ -175,6 +185,7 @@ export class BrowserStt {
   private recognition: SpeechRecognitionLike | null = null;
   private running = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private startFailures = 0;
   private readonly ctor: SpeechRecognitionCtor | null;
   private currentLang: string;
 
@@ -202,15 +213,18 @@ export class BrowserStt {
       return;
     }
     this.running = true;
+    this.startFailures = 0;
     this.spawn();
   }
 
   stop(): void {
     this.running = false;
+    this.startFailures = 0;
     this.clearTimer();
     const rec = this.recognition;
     this.recognition = null;
     if (rec) {
+      rec.onstart = null;
       rec.onresult = null;
       rec.onerror = null;
       rec.onend = null;
@@ -246,6 +260,7 @@ export class BrowserStt {
     const rec = this.recognition;
     this.recognition = null;
     if (!rec) return;
+    rec.onstart = null;
     rec.onresult = null;
     rec.onerror = null;
     rec.onend = null;
@@ -276,6 +291,10 @@ export class BrowserStt {
     rec.interimResults = true;
     rec.maxAlternatives = 1;
 
+    rec.onstart = () => {
+      this.startFailures = 0;
+    };
+
     rec.onresult = (event) => {
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
@@ -287,14 +306,45 @@ export class BrowserStt {
 
     rec.onerror = (event) => {
       if (!this.running) return;
-      if (event.error === 'no-speech' || event.error === 'aborted') return;
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      const code = event.error;
+      if (code === 'no-speech' || code === 'aborted') return;
+      if (code === 'not-allowed') {
         this.running = false;
-        this.handlers.onError?.('مُنع الوصول إلى خدمة التعرّف على الكلام. اسمح بالميكروفون للتعرّف الصوتي ثم أعد المحاولة.');
+        this.handlers.onError?.(
+          'مُنع الوصول إلى خدمة التعرّف على الكلام. اسمح بالميكروفون للتعرّف الصوتي ثم أعد المحاولة.',
+          'not-allowed',
+        );
         return;
       }
-      if (event.error === 'network') {
-        this.handlers.onError?.('تعذّر الاتصال بخدمة التعرّف على الكلام. تحقّق من الإنترنت وسيُعاد الاستماع تلقائيًا.');
+      if (code === 'service-not-allowed') {
+        this.running = false;
+        this.handlers.onError?.(
+          'خدمة التعرّف على الكلام غير متاحة في هذا المتصفح. استخدم Chrome على أندرويد أو Safari على آيفون.',
+          'service-not-allowed',
+        );
+        return;
+      }
+      if (code === 'audio-capture') {
+        this.running = false;
+        this.handlers.onError?.(
+          'تعذّر الوصول إلى الميكروفون للتعرّف على الكلام. أغلق التطبيقات التي تستخدمه ثم أعد المحاولة.',
+          'audio-capture',
+        );
+        return;
+      }
+      if (code === 'language-not-supported') {
+        this.running = false;
+        this.handlers.onError?.(
+          'لغة التعرّف على الكلام غير مدعومة في هذا المتصفح. اختر لغة أخرى أو استخدم Chrome على أندرويد.',
+          'language-not-supported',
+        );
+        return;
+      }
+      if (code === 'network') {
+        this.handlers.onError?.(
+          'تعذّر الاتصال بخدمة التعرّف على الكلام. تحقّق من الإنترنت وسيُعاد الاستماع تلقائيًا.',
+          'network',
+        );
       }
     };
 
@@ -307,8 +357,26 @@ export class BrowserStt {
     this.recognition = rec;
     try {
       rec.start();
-    } catch {
+    } catch (err) {
       this.recognition = null;
+      const name = (err as { name?: string } | null | undefined)?.name ?? '';
+      if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+        this.running = false;
+        this.handlers.onError?.(
+          'مُنع الوصول إلى خدمة التعرّف على الكلام. اسمح بالميكروفون للتعرّف الصوتي ثم أعد المحاولة.',
+          'not-allowed',
+        );
+        return;
+      }
+      this.startFailures += 1;
+      if (this.startFailures >= MAX_START_FAILURES) {
+        this.running = false;
+        this.handlers.onError?.(
+          'تعذّر بدء التعرّف على الكلام في هذا المتصفح. استخدم Chrome على أندرويد أو Safari على آيفون، وتأكّد من السماح بالميكروفون.',
+          'start-failed',
+        );
+        return;
+      }
       if (this.running) this.scheduleRestart(500);
     }
   }

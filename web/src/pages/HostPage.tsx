@@ -293,7 +293,27 @@ export default function HostPage() {
         const language = languageCodeForRecognition(stt.lang);
         relaySocketRef.current?.sendJson({ type: 'transcript', text, ...(language ? { language } : {}) });
       },
-      onError: (message) => setNotice(message),
+      onError: (message, code) => {
+        // Some mobile browsers cannot share the microphone between getUserMedia
+        // (meter/recorder) and the system speech recognizer. Release our capture
+        // so recognition can continue; translation matters more than recording.
+        if (code === 'audio-capture' && captureRef.current) {
+          const capture = captureRef.current;
+          captureRef.current = null;
+          discardRecorder();
+          setLevel(0);
+          void capture.stop().then(() => {
+            if (phaseRef.current === 'studio' && !pausedRef.current && sttRef.current) {
+              setNotice(
+                'تم إيقاف التسجيل ومقياس الميكروفون لأن المتصفح لا يسمح باستخدام الميكروفون للتعرّف والتسجيل معًا. الترجمة تعمل الآن.',
+              );
+              sttRef.current.start();
+            }
+          });
+          return;
+        }
+        setNotice(message);
+      },
     });
     sttRef.current = stt;
     return stt;
@@ -495,7 +515,9 @@ export default function HostPage() {
       if (endingRef.current) finishSession('host-ended');
     } else if (state === 'connecting' || state === 'reconnecting') {
       captureRef.current?.setPaused(true);
-      if (clientSttRef.current) stopBrowserStt();
+      // Keep browser speech recognition running across the initial connect and
+      // reconnects: restarting it later from socket/timer callbacks runs outside
+      // the tap's user activation, which mobile browsers silently reject.
     } else if (state === 'fatal') {
       const code = info?.closeCode ?? 0;
       if (code === WS_CLOSE.REPLACED) finishSession('replaced');

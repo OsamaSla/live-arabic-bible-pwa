@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  BrowserStt,
   languageCodeForRecognition,
   pickArabicVoice,
   pickVoiceForLang,
@@ -7,6 +8,40 @@ import {
   ttsLangForDialect,
   ttsLangForTarget,
 } from '../src/lib/speech';
+
+class FakeRecognition {
+  static instances: FakeRecognition[] = [];
+  static startError: unknown = null;
+  lang = '';
+  continuous = false;
+  interimResults = false;
+  maxAlternatives = 1;
+  onstart: (() => void) | null = null;
+  onresult: ((event: unknown) => void) | null = null;
+  onerror: ((event: { error: string }) => void) | null = null;
+  onend: (() => void) | null = null;
+  started = false;
+  aborted = false;
+
+  constructor() {
+    FakeRecognition.instances.push(this);
+  }
+
+  start(): void {
+    if (FakeRecognition.startError) throw FakeRecognition.startError;
+    this.started = true;
+    this.onstart?.();
+  }
+
+  stop(): void {
+    this.started = false;
+  }
+
+  abort(): void {
+    this.aborted = true;
+    this.started = false;
+  }
+}
 
 describe('speech language helpers', () => {
   afterEach(() => {
@@ -84,5 +119,87 @@ describe('speech language helpers', () => {
     expect(pickArabicVoice(voices, 'gulf')?.name).toBe('Saudi');
     expect(pickArabicVoice(voices, 'maghrebi')?.name).toBe('Saudi');
     expect(pickArabicVoice([voice('en-US', 'English')], 'msa')).toBeNull();
+  });
+});
+
+describe('BrowserStt mobile failure handling', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    FakeRecognition.instances = [];
+    FakeRecognition.startError = null;
+  });
+
+  function setup() {
+    vi.stubGlobal('window', { webkitSpeechRecognition: FakeRecognition });
+    const onFinal = vi.fn();
+    const onError = vi.fn();
+    const stt = new BrowserStt('ar-EG', { onFinal, onError });
+    return { stt, onFinal, onError };
+  }
+
+  it('stops retrying and reports a fatal recognition error', () => {
+    vi.useFakeTimers();
+    const { stt, onError } = setup();
+    stt.start();
+    const rec = FakeRecognition.instances[0]!;
+    expect(rec.lang).toBe('ar-EG');
+    expect(stt.active).toBe(true);
+
+    rec.onerror?.({ error: 'audio-capture' });
+    expect(stt.active).toBe(false);
+    expect(onError).toHaveBeenCalledWith(expect.any(String), 'audio-capture');
+
+    rec.onend?.();
+    vi.advanceTimersByTime(2000);
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('does not silently restart forever when start() throws a permission error', () => {
+    vi.useFakeTimers();
+    const denied = new Error('denied');
+    denied.name = 'NotAllowedError';
+    FakeRecognition.startError = denied;
+    const { stt, onError } = setup();
+    stt.start();
+    expect(stt.active).toBe(false);
+    expect(onError).toHaveBeenCalledWith(expect.any(String), 'not-allowed');
+    vi.advanceTimersByTime(2000);
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('reports start-failed after repeated unexpected start() exceptions', () => {
+    vi.useFakeTimers();
+    FakeRecognition.startError = new Error('boom');
+    const { stt, onError } = setup();
+    stt.start();
+    vi.advanceTimersByTime(5000);
+    expect(stt.active).toBe(false);
+    expect(FakeRecognition.instances.length).toBe(4);
+    expect(onError).toHaveBeenLastCalledWith(expect.any(String), 'start-failed');
+  });
+
+  it('restarts after a normal end (continuous listening)', () => {
+    vi.useFakeTimers();
+    const { stt } = setup();
+    stt.start();
+    const first = FakeRecognition.instances[0]!;
+    first.onend?.();
+    vi.advanceTimersByTime(350);
+    expect(FakeRecognition.instances).toHaveLength(2);
+    expect(FakeRecognition.instances[1]!.started).toBe(true);
+    stt.stop();
+  });
+
+  it('delivers final transcripts', () => {
+    const { stt, onFinal } = setup();
+    stt.start();
+    const rec = FakeRecognition.instances[0]!;
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: ' مرحبا ' } } },
+    });
+    expect(onFinal).toHaveBeenCalledWith('مرحبا');
+    stt.stop();
   });
 });
