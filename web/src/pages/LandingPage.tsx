@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { SOURCE_LANGS, TARGET_DIALECTS } from '@assembly/shared';
 import { RoomCodeForm } from '../components/RoomCodeForm';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
+import { formatVerseRefs } from '../lib/bidi';
 import {
   LANDING_STRINGS,
   MODE_TEXTS,
@@ -143,7 +144,12 @@ export default function LandingPage() {
                   “For God so loved the world, that he gave his only begotten Son…”
                 </p>
                 <div className="stage-meta">
-                  <span>{t.stageMeta}</span>
+                  <span className="stage-ref">
+                    {t.stageMetaLabel} · {t.stageMetaBook}{' '}
+                    <span className="verse-ref">
+                      {formatVerseRefs(t.stageMetaRef, uiLangDir(uiLang) === 'rtl')}
+                    </span>
+                  </span>
                   <span className="stage-wave">
                     <i />
                     <i />

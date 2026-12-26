@@ -120,6 +120,23 @@ describe('session report helpers', () => {
     });
     expect(plain.payload.audio).toBeUndefined();
 
+    // Verse references are normalized for their direction in reports/downloads.
+    const withRefs = await buildReportPayload(
+      reportData({
+        captions: [
+          caption({
+            source: 'Read John 3:16 today',
+            arabic: 'اقرأ يوحنا ٣:١٦ اليوم',
+            translations: { ar: 'اقرأ يوحنا ٣:١٦ اليوم' },
+          }),
+        ],
+      }),
+    );
+    expect(withRefs.payload.captions[0]).toMatchObject({
+      source: 'Read John 3:16 today',
+      arabic: 'اقرأ يوحنا ٣ :١٦ اليوم',
+    });
+
     const huge = new Blob([new Uint8Array(REPORT_LIMITS.maxAudioBytes + 1)]);
     const withBigAudio = await buildReportPayload(reportData({ audio: { blob: huge, mimeType: 'audio/webm' } }));
     expect(withBigAudio.audioIncluded).toBe(false);

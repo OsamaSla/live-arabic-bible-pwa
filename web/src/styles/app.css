@@ -2869,3 +2869,12 @@ strong {
     justify-content: flex-end;
   }
 }
+
+.stage-ref {
+  white-space: nowrap;
+}
+
+.verse-ref {
+  white-space: nowrap;
+  font-variant-numeric: lining-nums tabular-nums;
+}

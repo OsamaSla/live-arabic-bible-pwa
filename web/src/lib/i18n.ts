@@ -672,7 +672,10 @@ export interface LandingStrings {
   heroLangsAria: string;
   autoDetect: string;
   stageLive: string;
-  stageMeta: string;
+  stageMetaLabel: string;
+  stageMetaBook: string;
+  /** Numeric verse reference rendered LTR-isolated (e.g. "٣:١٦", "3:16", "3,16"). */
+  stageMetaRef: string;
   featuresEyebrow: string;
   featuresTitle: string;
   feature1Title: string;
@@ -722,7 +725,9 @@ const LANDING_AR: LandingStrings = {
   heroLangsAria: 'اللغات المدعومة للمتحدث',
   autoDetect: 'اكتشاف تلقائي',
   stageLive: 'مباشر',
-  stageMeta: 'فان دايك · يوحنا ٣:١٦',
+  stageMetaLabel: 'فان دايك',
+  stageMetaBook: 'يوحنا',
+  stageMetaRef: '٣:١٦',
   featuresEyebrow: 'لماذا «ترجمة مباشرة»؟',
   featuresTitle: 'مصمَّم لاجتماعات التعليم والوعظ',
   feature1Title: 'تأخير منخفض أثناء الكلام',
@@ -780,7 +785,9 @@ const LANDING_EN: LandingStrings = {
   heroLangsAria: 'Speaker languages supported',
   autoDetect: 'Auto-detect',
   stageLive: 'Live',
-  stageMeta: 'Van Dyke · John 3:16',
+  stageMetaLabel: 'Van Dyke',
+  stageMetaBook: 'John',
+  stageMetaRef: '3:16',
   featuresEyebrow: 'Why Live Translation?',
   featuresTitle: 'Built for teaching and preaching meetings',
   feature1Title: 'Low latency while speaking',
@@ -838,7 +845,9 @@ const LANDING_DE: LandingStrings = {
   heroLangsAria: 'Unterstützte Sprachen des Referenten',
   autoDetect: 'Automatisch',
   stageLive: 'Live',
-  stageMeta: 'Van Dyke · Johannes 3,16',
+  stageMetaLabel: 'Van Dyke',
+  stageMetaBook: 'Johannes',
+  stageMetaRef: '3,16',
   featuresEyebrow: 'Warum Live-Übersetzung?',
   featuresTitle: 'Gemacht für Lehr- und Predigtveranstaltungen',
   feature1Title: 'Geringe Verzögerung beim Sprechen',
@@ -896,7 +905,9 @@ const LANDING_HE: LandingStrings = {
   heroLangsAria: 'שפות דיבור נתמכות',
   autoDetect: 'זיהוי אוטומטי',
   stageLive: 'שידור חי',
-  stageMeta: 'ואן דייק · יוחנן 3:16',
+  stageMetaLabel: 'ואן דייק',
+  stageMetaBook: 'יוחנן',
+  stageMetaRef: '3:16',
   featuresEyebrow: 'למה תרגום חי?',
   featuresTitle: 'בנוי למפגשי לימוד ודרשה',
   feature1Title: 'השהיה קצרה בזמן הדיבור',

@@ -143,4 +143,11 @@ describe('listener i18n', () => {
     expect(LISTENER_STRINGS.de.joinNow).toBe('Jetzt beitreten');
     expect(LISTENER_STRINGS.he.joinNow).toBe('הצטרפות עכשיו');
   });
+
+  it('keeps the Arabic verse reference digits chapter:verse without spaces in the raw strings', () => {
+    expect(LANDING_STRINGS.ar.stageMetaRef).toBe('٣:١٦');
+    expect(LANDING_STRINGS.ar.stageMetaRef).not.toMatch(/\s/);
+    // RTL rendering adds one space after the chapter number via formatVerseRefs.
+    expect(LANDING_STRINGS.en.stageMetaRef).toBe('3:16');
+  });
 });

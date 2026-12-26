@@ -27,6 +27,8 @@ export interface EndedReportData {
   audioPending: boolean;
 }
 
+import { formatVerseRefs } from './bidi';
+
 const AUDIO_EXTENSIONS: Record<string, string> = {
   'audio/webm': 'webm',
   'audio/ogg': 'ogg',
@@ -104,8 +106,8 @@ export function formatTranscriptText(data: EndedReportData): string {
     const offset = formatOffset(caption.ts - data.startedAt);
     const lang = captionLangLabel(caption, data.settings);
     lines.push(`[${offset}]${lang ? ` (${lang})` : ''}`);
-    lines.push(caption.source);
-    lines.push(caption.arabic);
+    lines.push(formatVerseRefs(caption.source, false));
+    lines.push(formatVerseRefs(caption.arabic, true));
     lines.push('');
   }
   return lines.join('\n');
@@ -140,8 +142,8 @@ export async function buildReportPayload(data: EndedReportData): Promise<BuiltRe
     endedAt: data.endedAt,
     listenerCount: data.listenerCount,
     captions: data.captions.map((caption) => ({
-      source: caption.source,
-      arabic: caption.arabic,
+      source: formatVerseRefs(caption.source, false),
+      arabic: formatVerseRefs(caption.arabic, true),
       dialect: caption.dialect,
       ts: caption.ts,
       ...(caption.sourceLang ? { sourceLang: caption.sourceLang } : {}),

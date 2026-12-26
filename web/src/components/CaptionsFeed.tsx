@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { targetLangDir, type CaptionEvent, type TargetDialect, type TargetLang } from '@assembly/shared';
 import { detectedLangLabel, translationFor } from '../lib/room';
+import { formatVerseRefs } from '../lib/bidi';
 import { formatClock } from '../lib/format';
 import { IconCaptions } from './icons';
 
@@ -131,7 +132,7 @@ export function CaptionsFeed({
                     lang={fallback ? undefined : targetLang}
                     style={{ fontSize: `${fontSize}px` }}
                   >
-                    {text}
+                    {formatVerseRefs(text, targetDir === 'rtl')}
                   </p>
                   {showSource && !fallback ? (
                     <p
@@ -139,7 +140,7 @@ export function CaptionsFeed({
                       dir="auto"
                       style={{ fontSize: `${Math.max(13, Math.round(fontSize * 0.56))}px` }}
                     >
-                      {c.source}
+                      {formatVerseRefs(c.source, /[\u0590-\u06FF]/.test(c.source))}
                     </p>
                   ) : null}
                   <div className="cap-meta">
