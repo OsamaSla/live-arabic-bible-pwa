@@ -192,6 +192,60 @@ describe('TranslationPipeline', () => {
     expect(h.captions[1]?.arabicVariants).toEqual({ egyptian: '[ar:egyptian] again' });
   });
 
+  it('restyles dialectal Arabic speech per listener dialect and echoes matching dialects', async () => {
+    // Speaker talks Egyptian Arabic. An MSA listener needs restyling; an Egyptian
+    // listener can take the transcript as-is (echo); English needs translation.
+    const h = await setup({
+      settings: { sourceLang: 'ar', dialect: 'msa', speakerDialect: 'egyptian' },
+      listenerPrefs: () => [
+        { lang: 'ar', dialect: 'msa' },
+        { lang: 'ar', dialect: 'egyptian' },
+        { lang: 'en', dialect: 'msa' },
+      ],
+      mtHandler: async (input) => `[${input.targetLang}:${input.dialect}] ${input.text}`,
+    });
+    h.stt.emit('ازيك يا جماعة', 'ar');
+    await flush();
+    await flush();
+    expect(h.captions[0]?.translations).toEqual({
+      ar: '[ar:msa] ازيك يا جماعة',
+      en: '[en:msa] ازيك يا جماعة',
+    });
+    expect(h.captions[0]?.arabicVariants).toEqual({ egyptian: 'ازيك يا جماعة' });
+    expect(h.captions[0]?.arabic).toBe('[ar:msa] ازيك يا جماعة');
+    expect(h.mt.calls.map((c) => `${c.targetLang}:${c.dialect}`)).toEqual([
+      'ar:msa',
+      'en:msa',
+    ]);
+
+    // Speaker on MSA: the MSA listener gets the echo, the Egyptian listener gets
+    // an Egyptian rendering from MT.
+    let prefs: Array<{ lang: TargetLang; dialect: TargetDialect }> = [
+      { lang: 'ar', dialect: 'msa' },
+      { lang: 'ar', dialect: 'egyptian' },
+    ];
+    const h2 = await setup({
+      settings: { sourceLang: 'ar', dialect: 'msa', speakerDialect: 'msa' },
+      listenerPrefs: () => prefs,
+      mtHandler: async (input) => `[${input.targetLang}:${input.dialect}] ${input.text}`,
+    });
+    h2.stt.emit('السلام عليكم', 'ar');
+    await flush();
+    await flush();
+    expect(h2.captions[0]?.translations).toEqual({ ar: 'السلام عليكم' });
+    expect(h2.captions[0]?.arabicVariants).toEqual({ egyptian: '[ar:egyptian] السلام عليكم' });
+    expect(h2.mt.calls.map((c) => `${c.targetLang}:${c.dialect}`)).toEqual(['ar:egyptian']);
+    // Context for the Egyptian variant is kept separately from the MSA echo.
+    prefs = [{ lang: 'ar', dialect: 'egyptian' }];
+    h2.stt.emit('مرحبا', 'ar');
+    await flush();
+    await flush();
+    const egyptianCall = h2.mt.calls.filter((c) => c.dialect === 'egyptian')[1];
+    expect(egyptianCall?.context).toEqual([
+      { source: 'السلام عليكم', translation: '[ar:egyptian] السلام عليكم' },
+    ]);
+  });
+
   it('keeps captions when one target language fails and reports the error', async () => {
     const h = await setup({
       listenerPrefs: () => [{ lang: 'de', dialect: 'msa' }],

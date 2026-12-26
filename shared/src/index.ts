@@ -168,6 +168,13 @@ export const GLOSSARY_LIMITS = {
 export interface SessionSettings {
   sourceLang: SourceLang;
   dialect: TargetDialect;
+  /**
+   * Arabic dialect the speaker actually speaks (only meaningful when the
+   * speaker language is Arabic). Drives browser speech-recognition locale and
+   * tells the pipeline when Arabic speech can be echoed as-is vs restyled into
+   * the listener's requested Arabic dialect.
+   */
+  speakerDialect?: TargetDialect;
 }
 
 export const DEFAULT_SETTINGS: SessionSettings = { sourceLang: 'auto', dialect: 'msa' };

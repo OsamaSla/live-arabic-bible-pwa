@@ -266,11 +266,18 @@ export class TranslationPipeline {
     arabicVariants?: Partial<Record<TargetDialect, string>>;
   } | null> {
     const tasks = this.targetTasks();
+    const speakerDialect: TargetDialect = this.settings.speakerDialect ?? 'msa';
     const results = await Promise.all(
       tasks.map(async (task): Promise<TranslationTask & { text: string }> => {
         try {
-          // Already in the target language: echo the text without spending an MT call.
-          if (language && language === task.targetLang) return { ...task, text };
+          // Known source language == target: echo without spending an MT call,
+          // except for Arabic when the speaker's dialect differs from the
+          // requested Arabic dialect (then MT restyles it into that dialect).
+          if (language && language === task.targetLang) {
+            if (task.targetLang !== 'ar' || task.dialect === speakerDialect) {
+              return { ...task, text };
+            }
+          }
           const result = await this.deps.providers.mt.translate({
             text,
             ...(language ? { language } : {}),

@@ -47,6 +47,7 @@ export const sessionSettingsSchema = z
   .object({
     sourceLang: sourceLangSchema,
     dialect: dialectSchema,
+    speakerDialect: dialectSchema.optional(),
   })
   .strict();
 
