@@ -292,11 +292,17 @@ export interface CaptionEvent {
   /** Arabic translation (RTL). Empty only if the Arabic translation failed. */
   arabic: string;
   /**
-   * Translations by target language for this caption. Always includes `ar`;
-   * other languages are included when a listener requested them at the time
-   * the caption was produced.
+   * Translations by target language for this caption. Always includes `ar`
+   * (Modern Standard Arabic / the session default dialect); other languages are
+   * included when a listener requested them at the time the caption was produced.
    */
   translations: Partial<Record<TargetLang, string>>;
+  /**
+   * Optional Arabic renderings for a specific dialect chosen by a listener
+   * (e.g. Egyptian/Gulf). The plain `ar`/`translations.ar` entry is always the
+   * default dialect; listeners fall back to it when their dialect is absent.
+   */
+  arabicVariants?: Partial<Record<TargetDialect, string>>;
   dialect: TargetDialect;
   sourceLang?: string;
   ts: number;
@@ -358,6 +364,11 @@ export interface LangAckEvent {
   lang: TargetLang;
 }
 
+export interface DialectAckEvent {
+  type: 'dialect-ack';
+  dialect: TargetDialect;
+}
+
 export interface RoomEndedEvent {
   type: 'room-ended';
   reason: 'host-ended' | 'host-timeout' | 'expired' | 'server-shutdown';
@@ -379,6 +390,7 @@ export type ServerEvent =
   | ListenerCountEvent
   | ModeAckEvent
   | LangAckEvent
+  | DialectAckEvent
   | RoomEndedEvent
   | ErrorEvent;
 
@@ -397,6 +409,7 @@ export type HostCommand =
 export type ListenerCommand =
   | { type: 'set-mode'; mode: ListenerMode }
   | { type: 'set-lang'; lang: TargetLang }
+  | { type: 'set-dialect'; dialect: TargetDialect }
   | { type: 'leave' };
 
 /** ---------- Helpers ---------- */

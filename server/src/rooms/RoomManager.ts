@@ -13,6 +13,7 @@ import {
   type ServerEvent,
   type SessionInfo,
   type SessionSettings,
+  type TargetDialect,
   type TargetLang,
 } from '@assembly/shared';
 import type { Logger } from '../logger';
@@ -38,6 +39,8 @@ interface ListenerEntry {
   mode: ListenerMode;
   /** Target language this listener wants captions (and browser TTS) in. */
   lang: TargetLang;
+  /** Arabic dialect preferred when `lang === 'ar'` (ignored for other targets). */
+  dialect: TargetDialect;
   joinedAt: number;
 }
 
@@ -289,7 +292,7 @@ export class RoomManager {
       glossary: room.glossary,
       maxBacklog: this.deps.maxBacklog,
       logger: this.deps.logger,
-      listenerLangs: () => [...new Set([...room.listeners.values()].map((entry) => entry.lang))],
+      listenerPrefs: () => [...room.listeners.values()].map((entry) => ({ lang: entry.lang, dialect: entry.dialect })),
       callbacks: {
         onCaption: (caption) => {
           room.lastCaptionId = Math.max(room.lastCaptionId, caption.id);
@@ -363,6 +366,7 @@ export class RoomManager {
     ws: WebSocket,
     connId: string,
     lang: TargetLang = DEFAULT_TARGET_LANG,
+    dialect: TargetDialect = 'msa',
   ): boolean {
     const room = this.rooms.get(code);
     if (!room) {
@@ -375,10 +379,10 @@ export class RoomManager {
       this.reject(ws, WS_CLOSE.ROOM_FULL, 'room_full', 'This session is full.');
       return false;
     }
-    room.listeners.set(connId, { id: connId, ws, mode, lang, joinedAt: this.now() });
+    room.listeners.set(connId, { id: connId, ws, mode, lang, dialect, joinedAt: this.now() });
     this.send(ws, this.roomState(room, 'listener'));
     this.notifyListenerCount(room);
-    this.deps.logger.info('Listener joined', { code, connId, mode, lang });
+    this.deps.logger.info('Listener joined', { code, connId, mode, lang, dialect });
     return true;
   }
 
@@ -412,6 +416,19 @@ export class RoomManager {
       if (entry.ws === ws) {
         entry.lang = lang;
         this.send(ws, { type: 'lang-ack', lang });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  setListenerDialect(code: string, ws: WebSocket, dialect: TargetDialect): boolean {
+    const room = this.rooms.get(code);
+    if (!room) return false;
+    for (const entry of room.listeners.values()) {
+      if (entry.ws === ws) {
+        entry.dialect = dialect;
+        this.send(ws, { type: 'dialect-ack', dialect });
         return true;
       }
     }

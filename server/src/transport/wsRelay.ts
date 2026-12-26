@@ -9,6 +9,7 @@ import {
   normalizeRoomCode,
   type ListenerMode,
   type ServerEvent,
+  type TargetDialect,
   type TargetLang,
 } from '@assembly/shared';
 import { bufferToInt16 } from '../audio/pcm';
@@ -17,6 +18,7 @@ import type { Logger } from '../logger';
 import { toError } from '../providers/http';
 import type { RoomManager } from '../rooms/RoomManager';
 import {
+  dialectSchema,
   hostCommandSchema,
   listenerCommandSchema,
   listenerModeSchema,
@@ -209,7 +211,9 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
     const langParam = url.searchParams.get('lang');
     const langResult = targetLangSchema.safeParse(langParam ?? DEFAULT_TARGET_LANG);
     const lang: TargetLang = langResult.success ? langResult.data : DEFAULT_TARGET_LANG;
-    const joined = rooms.joinListener(code, mode, ws, connId, lang);
+    const dialectResult = dialectSchema.safeParse(url.searchParams.get('dialect') ?? 'msa');
+    const dialect: TargetDialect = dialectResult.success ? dialectResult.data : 'msa';
+    const joined = rooms.joinListener(code, mode, ws, connId, lang, dialect);
     if (!joined) return; // joinListener already sent an error and closed the socket
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
@@ -236,6 +240,10 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
         }
       } else if (parsed.data.type === 'set-lang') {
         if (!rooms.setListenerLang(code, ws, parsed.data.lang)) {
+          sendError(ws, 'not_in_room', 'You are not in this room.');
+        }
+      } else if (parsed.data.type === 'set-dialect') {
+        if (!rooms.setListenerDialect(code, ws, parsed.data.dialect)) {
           sendError(ws, 'not_in_room', 'You are not in this room.');
         }
       } else {

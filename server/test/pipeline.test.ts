@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CaptionEvent, SessionSettings, TargetLang } from '@assembly/shared';
+import type { CaptionEvent, SessionSettings, TargetDialect, TargetLang } from '@assembly/shared';
 import { TranslationPipeline } from '../src/pipeline/TranslationPipeline';
 import type {
   SttProvider,
@@ -78,7 +78,7 @@ async function setup(options: {
   maxBacklog?: number;
   mtHandler?: (input: TranslateInput) => Promise<string>;
   ttsFailOn?: string;
-  listenerLangs?: () => readonly TargetLang[];
+  listenerPrefs?: () => ReadonlyArray<{ lang: TargetLang; dialect: TargetDialect }>;
 } = {}): Promise<Harness> {
   const stt = new FakeStt();
   const mt = new FakeMt(options.mtHandler);
@@ -92,7 +92,7 @@ async function setup(options: {
     settings: options.settings ?? { sourceLang: 'en', dialect: 'msa' },
     maxBacklog: options.maxBacklog ?? 3,
     now: () => 1_700_000_000_000,
-    ...(options.listenerLangs ? { listenerLangs: options.listenerLangs } : {}),
+    ...(options.listenerPrefs ? { listenerPrefs: options.listenerPrefs } : {}),
     callbacks: {
       onCaption: (c) => captions.push(c),
       onAudio: (pcm, sampleRate) => audio.push({ pcm, sampleRate }),
@@ -133,7 +133,7 @@ describe('TranslationPipeline', () => {
     let langs: TargetLang[] = ['en'];
     const h = await setup({
       settings: { sourceLang: 'ar', dialect: 'msa' },
-      listenerLangs: () => langs,
+      listenerPrefs: () => langs.map((lang) => ({ lang, dialect: 'msa' as TargetDialect })),
       mtHandler: async (input) => `[${input.targetLang}] ${input.text}`,
     });
 
@@ -160,9 +160,41 @@ describe('TranslationPipeline', () => {
     expect(h.mt.calls[1]?.context).toEqual([{ source: 'مساء الخير', translation: '[en] مساء الخير' }]);
   });
 
+  it('adds Arabic dialect variants only for listeners who asked for them', async () => {
+    const prefs: Array<{ lang: TargetLang; dialect: TargetDialect }> = [
+      { lang: 'ar', dialect: 'msa' },
+      { lang: 'ar', dialect: 'egyptian' },
+      { lang: 'en', dialect: 'gulf' },
+    ];
+    const h = await setup({
+      settings: { sourceLang: 'en', dialect: 'msa' },
+      listenerPrefs: () => prefs,
+      mtHandler: async (input) => `[${input.targetLang}:${input.dialect}] ${input.text}`,
+    });
+    h.stt.emit('hello', 'en');
+    await flush();
+    await flush();
+    expect(h.captions[0]?.translations).toEqual({ ar: '[ar:msa] hello', en: 'hello' });
+    expect(h.captions[0]?.arabicVariants).toEqual({ egyptian: '[ar:egyptian] hello' });
+    expect(h.captions[0]?.arabic).toBe('[ar:msa] hello');
+    // English target equals the known source language, so it is echoed without an MT call.
+    expect(h.mt.calls.map((c) => `${c.targetLang}:${c.dialect}`)).toEqual([
+      'ar:msa',
+      'ar:egyptian',
+    ]);
+
+    // Context buckets stay separate per language/dialect.
+    h.stt.emit('again', 'en');
+    await flush();
+    await flush();
+    const egyptianCall = h.mt.calls.filter((c) => c.targetLang === 'ar' && c.dialect === 'egyptian')[1];
+    expect(egyptianCall?.context).toEqual([{ source: 'hello', translation: '[ar:egyptian] hello' }]);
+    expect(h.captions[1]?.arabicVariants).toEqual({ egyptian: '[ar:egyptian] again' });
+  });
+
   it('keeps captions when one target language fails and reports the error', async () => {
     const h = await setup({
-      listenerLangs: () => ['de'],
+      listenerPrefs: () => [{ lang: 'de', dialect: 'msa' }],
       mtHandler: async (input) => {
         if (input.targetLang === 'de') throw new Error('german failed');
         return `ع:${input.text}`;

@@ -16,8 +16,10 @@ const DEMO_BY_TEXT = new Map<string, (typeof DEMO_PHRASES)[number]>(
 
 /**
  * Demo translator: serves Van Dyke–grounded Arabic plus demo English/German/
- * Hebrew outputs for the demo script. It never calls an external API and always
- * reports itself as `mock` in /api/config so the UI can show a "demo mode" badge.
+ * Hebrew outputs for the demo script. Non-MSA Arabic targets are prefixed with
+ * `[dialect]` so per-listener dialect variants are visible in local demos.
+ * It never calls an external API and always reports itself as `mock` in
+ * /api/config so the UI can show a "demo mode" badge.
  */
 export class MockTranslator implements TranslatorProvider {
   readonly name = 'mock';
@@ -28,9 +30,12 @@ export class MockTranslator implements TranslatorProvider {
     const hit = DEMO_BY_TEXT.get(normalize(input.text));
 
     if (target === 'ar') {
-      if (hit) return Promise.resolve({ text: hit.ar });
-      if (/[\u0600-\u06FF]/.test(input.text)) return Promise.resolve({ text });
-      return Promise.resolve({ text: `ترجمة تجريبية: ${text}` });
+      const dialectTag = input.dialect && input.dialect !== 'msa' ? `[${input.dialect}] ` : '';
+      let arabic: string;
+      if (hit) arabic = hit.ar;
+      else if (/[\u0600-\u06FF]/.test(input.text)) arabic = text;
+      else arabic = `ترجمة تجريبية: ${text}`;
+      return Promise.resolve({ text: dialectTag ? `${dialectTag}${arabic}` : arabic });
     }
 
     const translated = hit?.[target];

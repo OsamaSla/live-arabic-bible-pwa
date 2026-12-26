@@ -3,6 +3,7 @@ import {
   type CaptionEvent,
   type GlossaryEntry,
   type SessionSettings,
+  type TargetDialect,
   type TargetLang,
 } from '@assembly/shared';
 import type {
@@ -31,8 +32,16 @@ export interface PipelineDeps {
   callbacks: PipelineCallbacks;
   now?: () => number;
   logger?: Logger;
-  /** Target languages requested by connected listeners. Arabic is always produced. */
-  listenerLangs?: () => readonly TargetLang[];
+  /** Target language + Arabic dialect preferences of connected listeners. */
+  listenerPrefs?: () => ReadonlyArray<{ lang: TargetLang; dialect: TargetDialect }>;
+}
+
+interface TranslationTask {
+  /** Context bucket key: language, or "ar:<dialect>" for Arabic dialect variants. */
+  ctxKey: string;
+  targetLang: TargetLang;
+  dialect: TargetDialect;
+  variant: boolean;
 }
 
 export interface PipelineStats {
@@ -76,7 +85,7 @@ export class TranslationPipeline {
   private streamGeneration = 0;
   private restartChain: Promise<void> = Promise.resolve();
 
-  private readonly contexts = new Map<TargetLang, TranslationContextPair[]>();
+  private readonly contexts = new Map<string, TranslationContextPair[]>();
   private nextCaptionId = 0;
 
   private readonly stats = {
@@ -215,60 +224,93 @@ export class TranslationPipeline {
     void this.drain();
   }
 
-  /** Arabic is always produced; listener-selected languages are added on demand. */
-  private targetLangs(): TargetLang[] {
-    const langs = new Set<TargetLang>(['ar']);
-    for (const lang of this.deps.listenerLangs?.() ?? []) langs.add(lang);
-    return [...langs];
+  /**
+   * Base Arabic (session default dialect) is always produced for the host and
+   * Arabic listeners. Listener-selected non-Arabic languages and Arabic dialect
+   * variants (e.g. Egyptian/Gulf) are added on demand.
+   */
+  private targetTasks(): TranslationTask[] {
+    const baseDialect = this.settings.dialect;
+    const tasks = new Map<string, TranslationTask>();
+    const add = (task: TranslationTask): void => {
+      if (!tasks.has(task.ctxKey)) tasks.set(task.ctxKey, task);
+    };
+    add({ ctxKey: `ar:${baseDialect}`, targetLang: 'ar', dialect: baseDialect, variant: false });
+    for (const pref of this.deps.listenerPrefs?.() ?? []) {
+      if (pref.lang === 'ar') {
+        if (pref.dialect !== baseDialect) {
+          add({
+            ctxKey: `ar:${pref.dialect}`,
+            targetLang: 'ar',
+            dialect: pref.dialect,
+            variant: true,
+          });
+        }
+      } else {
+        add({ ctxKey: pref.lang, targetLang: pref.lang, dialect: baseDialect, variant: false });
+      }
+    }
+    return [...tasks.values()];
   }
 
   /**
-   * Translates one segment into every requested target language in parallel.
-   * Failures are reported per target; returns null only when every target failed.
+   * Translates one segment into every requested target language / Arabic dialect
+   * in parallel. Failures are reported per target; returns null only when every
+   * target failed.
    */
   private async translateSegment(
     text: string,
     language: string | undefined,
-    dialect: SessionSettings['dialect'],
-  ): Promise<Partial<Record<TargetLang, string>> | null> {
-    const targets = this.targetLangs();
+  ): Promise<{
+    translations: Partial<Record<TargetLang, string>>;
+    arabicVariants?: Partial<Record<TargetDialect, string>>;
+  } | null> {
+    const tasks = this.targetTasks();
     const results = await Promise.all(
-      targets.map(async (targetLang): Promise<[TargetLang, string]> => {
+      tasks.map(async (task): Promise<TranslationTask & { text: string }> => {
         try {
           // Already in the target language: echo the text without spending an MT call.
-          if (language && language === targetLang) return [targetLang, text];
+          if (language && language === task.targetLang) return { ...task, text };
           const result = await this.deps.providers.mt.translate({
             text,
             ...(language ? { language } : {}),
-            targetLang,
-            dialect,
-            ...(targetLang === 'ar' && this.glossary.length > 0
+            targetLang: task.targetLang,
+            dialect: task.dialect,
+            ...(task.targetLang === 'ar' && this.glossary.length > 0
               ? { glossary: this.glossary.map((entry) => ({ ...entry })) }
               : {}),
-            context: (this.contexts.get(targetLang) ?? []).slice(-4),
+            context: (this.contexts.get(task.ctxKey) ?? []).slice(-4),
             signal: this.abort.signal,
           });
           const translated = result.text.trim();
           if (!translated) throw new Error('Translator returned empty text');
-          return [targetLang, translated];
+          return { ...task, text: translated };
         } catch (err) {
           if (!this.closed) this.fail('mt', err);
-          return [targetLang, ''];
+          return { ...task, text: '' };
         }
       }),
     );
     if (this.closed) return null;
 
     const translations: Partial<Record<TargetLang, string>> = {};
-    for (const [targetLang, translated] of results) {
-      if (!translated) continue;
-      translations[targetLang] = translated;
-      const list = this.contexts.get(targetLang) ?? [];
-      list.push({ source: text, translation: translated });
+    const arabicVariants: Partial<Record<TargetDialect, string>> = {};
+    let any = false;
+    for (const result of results) {
+      if (!result.text) continue;
+      any = true;
+      if (result.variant) arabicVariants[result.dialect] = result.text;
+      else translations[result.targetLang] = result.text;
+      const list = this.contexts.get(result.ctxKey) ?? [];
+      list.push({ source: text, translation: result.text });
       if (list.length > 8) list.shift();
-      this.contexts.set(targetLang, list);
+      this.contexts.set(result.ctxKey, list);
     }
-    return Object.keys(translations).length > 0 ? translations : null;
+    if (!any) return null;
+    return {
+      translations,
+      ...(Object.keys(arabicVariants).length > 0 ? { arabicVariants } : {}),
+    };
   }
 
   private async drain(): Promise<void> {
@@ -282,11 +324,11 @@ export class TranslationPipeline {
           item.language ??
           (this.settings.sourceLang === 'auto' ? undefined : this.settings.sourceLang);
 
-        const translations = await this.translateSegment(item.text, language, dialect);
+        const translated = await this.translateSegment(item.text, language);
         if (this.closed) break;
-        if (!translations) continue;
+        if (!translated) continue;
 
-        const arabic = translations.ar ?? '';
+        const arabic = translated.translations.ar ?? '';
         const clientTts = this.clientTTS;
         const skipAudio = clientTts || !arabic || this.queue.length > this.deps.maxBacklog;
         const caption: CaptionEvent = {
@@ -294,7 +336,8 @@ export class TranslationPipeline {
           id: ++this.nextCaptionId,
           source: item.text,
           arabic,
-          translations,
+          translations: translated.translations,
+          ...(translated.arabicVariants ? { arabicVariants: translated.arabicVariants } : {}),
           dialect,
           ...(language ? { sourceLang: language } : {}),
           ts: this.now(),

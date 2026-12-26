@@ -633,6 +633,40 @@ describe('Relay realtime pipeline', () => {
     host.sendJson({ type: 'end-session' });
     await host.waitFor((m) => m.type === 'room-ended');
   });
+
+  it('applies per-listener Arabic dialect variants and live set-dialect', async () => {
+    const { base, wsBase } = await startRelay();
+    const created = await createSession(base, { settings: { sourceLang: 'en', dialect: 'msa' } });
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    const arListener = connect(
+      `${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only&lang=ar&dialect=egyptian`,
+    );
+    await arListener.opened;
+    await arListener.waitFor((m) => m.type === 'room-state');
+
+    host.sendJson({ type: 'transcript', text: 'Hello everyone', language: 'en' });
+    const cap = await arListener.waitFor((m) => m.type === 'caption');
+    expect(cap.arabic).toBe('ترجمة تجريبية: Hello everyone');
+    expect(cap.translations).toEqual({ ar: 'ترجمة تجريبية: Hello everyone' });
+    expect(cap.arabicVariants).toEqual({ egyptian: '[egyptian] ترجمة تجريبية: Hello everyone' });
+
+    // Switching dialect live acknowledges and only the new dialect is produced next.
+    arListener.sendJson({ type: 'set-dialect', dialect: 'gulf' });
+    expect(await arListener.waitFor((m) => m.type === 'dialect-ack')).toMatchObject({ dialect: 'gulf' });
+    host.sendJson({ type: 'transcript', text: 'Second sentence', language: 'en' });
+    const second = await arListener.waitFor((m) => m.type === 'caption' && m.id === 2);
+    expect(second.translations).toEqual({ ar: 'ترجمة تجريبية: Second sentence' });
+    expect(second.arabicVariants).toEqual({ gulf: '[gulf] ترجمة تجريبية: Second sentence' });
+
+    arListener.sendJson({ type: 'set-dialect', dialect: 'klingon' });
+    expect(await arListener.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'bad_command' });
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
 });
 
 describe('Relay host lifecycle', () => {

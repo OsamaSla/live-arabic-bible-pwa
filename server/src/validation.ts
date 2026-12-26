@@ -102,6 +102,7 @@ export const hostCommandSchema = z.discriminatedUnion('type', [
 export const listenerCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('set-mode'), mode: listenerModeSchema }).strict(),
   z.object({ type: z.literal('set-lang'), lang: targetLangSchema }).strict(),
+  z.object({ type: z.literal('set-dialect'), dialect: dialectSchema }).strict(),
   z.object({ type: z.literal('leave') }).strict(),
 ]);
 
