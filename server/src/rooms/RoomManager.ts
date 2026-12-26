@@ -59,6 +59,11 @@ interface EndedRoom {
   info: SessionInfo;
 }
 
+interface ReportAuthEntry {
+  hostToken: string;
+  expiresAt: number;
+}
+
 export class RoomCapacityError extends Error {
   constructor(message: string) {
     super(message);
@@ -73,6 +78,9 @@ const AUDIO_CHUNK_BYTES = 4096;
 const MAX_BUFFERED_BYTES = 256 * 1024;
 const ENDED_TOMBSTONE_MS = 5 * 60_000;
 const SWEEP_INTERVAL_MS = 30_000;
+/** Host tokens stay valid for saving/emailing the finished session after the room is gone. */
+const REPORT_AUTH_TTL_MS = 24 * 60 * 60_000;
+const MAX_REPORT_AUTH_ENTRIES = 500;
 
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -92,6 +100,7 @@ function safeEqual(a: string, b: string): boolean {
 export class RoomManager {
   private readonly rooms = new Map<string, Room>();
   private readonly ended = new Map<string, EndedRoom>();
+  private readonly reportAuth = new Map<string, ReportAuthEntry>();
   private readonly now: () => number;
   private readonly sweepTimer: NodeJS.Timeout;
 
@@ -108,7 +117,9 @@ export class RoomManager {
     if (this.rooms.size >= this.deps.maxRooms) {
       throw new RoomCapacityError('The relay is at capacity; please try again shortly.');
     }
-    const code = generateUniqueRoomCode((c) => this.rooms.has(c) || this.ended.has(c));
+    const code = generateUniqueRoomCode(
+      (c) => this.rooms.has(c) || this.ended.has(c) || this.reportAuth.has(c),
+    );
     const createdAt = this.now();
     const expiresAt = createdAt + this.deps.roomTtlMs;
     const room: Room = {
@@ -128,6 +139,11 @@ export class RoomManager {
       lastCaptionId: 0,
     };
     this.rooms.set(code, room);
+    if (this.reportAuth.size >= MAX_REPORT_AUTH_ENTRIES) {
+      const oldest = this.reportAuth.keys().next().value;
+      if (oldest) this.reportAuth.delete(oldest);
+    }
+    this.reportAuth.set(code, { hostToken: room.hostToken, expiresAt: createdAt + REPORT_AUTH_TTL_MS });
     this.deps.logger.info('Room created', {
       code,
       sourceLang: settings.sourceLang,
@@ -172,6 +188,22 @@ export class RoomManager {
 
   activeRoomCount(): number {
     return this.rooms.size;
+  }
+
+  /**
+   * True when `token` matches the host token issued for `code`. Tokens stay
+   * valid for a day after creation so a host can email the session right after
+   * ending it (even after the live room and its tombstone are gone).
+   */
+  authorizeReport(code: string, token: string): boolean {
+    if (!token) return false;
+    const entry = this.reportAuth.get(code);
+    if (!entry) return false;
+    if (entry.expiresAt <= this.now()) {
+      this.reportAuth.delete(code);
+      return false;
+    }
+    return safeEqual(token, entry.hostToken);
   }
 
   listenerCount(code: string): number {
@@ -449,6 +481,9 @@ export class RoomManager {
     }
     for (const [code, entry] of this.ended) {
       if (now - entry.endedAt > ENDED_TOMBSTONE_MS) this.ended.delete(code);
+    }
+    for (const [code, entry] of this.reportAuth) {
+      if (entry.expiresAt <= now) this.reportAuth.delete(code);
     }
   }
 

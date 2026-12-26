@@ -2,9 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import {
   AUDIO_IN_SAMPLE_RATE,
   PROTOCOL_VERSION,
+  REPORT_LIMITS,
   normalizeRoomCode,
   type CreateSessionResponse,
   type PublicConfig,
+  type SessionReportResponse,
 } from '@assembly/shared';
 import type { Config } from './config';
 import { createLogger, type Logger } from './logger';
@@ -12,11 +14,22 @@ import { selectProviders, type SelectedProviders } from './providers/select';
 import { toError } from './providers/http';
 import { RoomCapacityError, RoomManager } from './rooms/RoomManager';
 import { attachWebSocket, type WsRelay } from './transport/wsRelay';
-import { createSessionSchema, firstIssue } from './validation';
+import {
+  createSessionSchema,
+  firstIssue,
+  sessionReportSchema,
+} from './validation';
 import { applyCors, isOriginAllowed } from './http/cors';
 import { clientIp, HttpError, readJsonBody } from './http/body';
 import { FixedWindowRateLimiter } from './http/rateLimit';
 import { createFirebaseVerifier, type FirebaseVerifier } from './auth/firebase';
+import {
+  EmailSendError,
+  maskEmail,
+  reportAudioFileName,
+  sendReportEmail,
+  type PreparedReport,
+} from './report/email';
 
 export interface RelayApp {
   server: Server;
@@ -66,6 +79,8 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     ? createFirebaseVerifier(config.FIREBASE_PROJECT_ID)
     : null;
   const createLimiter = new FixedWindowRateLimiter(config.SESSION_RATE_LIMIT_PER_MINUTE);
+  const reportLimiter = new FixedWindowRateLimiter(config.REPORT_RATE_LIMIT_PER_MINUTE);
+  const reportingEnabled = Boolean(config.RESEND_API_KEY && config.REPORT_TO_EMAIL);
   const startedAt = Date.now();
 
   const publicConfig: PublicConfig = {
@@ -78,6 +93,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
       roomTtlMinutes: config.ROOM_TTL_MINUTES,
     },
     auth: { required: verifier !== null },
+    reporting: { email: reportingEnabled },
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -153,6 +169,12 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
       return;
     }
 
+    const reportMatch = /^\/api\/sessions\/([A-Za-z0-9]{1,12})\/report$/.exec(pathname);
+    if (method === 'POST' && reportMatch) {
+      await handleReport(req, res, reportMatch[1] ?? '');
+      return;
+    }
+
     const sessionMatch = /^\/api\/sessions\/([A-Za-z0-9]{1,12})$/.exec(pathname);
     if (method === 'GET' && sessionMatch) {
       const code = normalizeRoomCode(sessionMatch[1] ?? '');
@@ -163,6 +185,91 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     }
 
     throw new HttpError(404, 'not_found', 'Route not found.');
+  };
+
+  /** Emails a finished session (transcript + optional audio recording) to REPORT_TO_EMAIL. */
+  const handleReport = async (req: IncomingMessage, res: ServerResponse, rawCode: string): Promise<void> => {
+    if (!reportingEnabled) {
+      throw new HttpError(503, 'reporting_disabled', 'Saving sessions by email is not configured on this server.');
+    }
+    if (!reportLimiter.consume(clientIp(req))) {
+      throw new HttpError(429, 'rate_limited', 'Too many report requests. Try again in a minute.');
+    }
+    const code = normalizeRoomCode(rawCode);
+    if (!code) throw new HttpError(400, 'bad_room_code', 'Invalid room code.');
+
+    const tokenHeader = req.headers['x-host-token'];
+    const token = typeof tokenHeader === 'string' ? tokenHeader.trim() : '';
+    if (!rooms.authorizeReport(code, token)) {
+      throw new HttpError(401, 'host_auth_failed', 'Invalid host token for this session.');
+    }
+
+    const rawBody = await readJsonBody(req, config.MAX_REPORT_BYTES);
+    const parsed = sessionReportSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(400, 'invalid_request', `Invalid report payload (${firstIssue(parsed.error)}).`);
+    }
+
+    let audio: PreparedReport['audio'] = null;
+    if (parsed.data.audio) {
+      const cleaned = parsed.data.audio.base64.replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) {
+        throw new HttpError(400, 'invalid_request', 'Invalid report payload (audio.base64: invalid base64).');
+      }
+      const bytes = Buffer.from(cleaned, 'base64');
+      if (bytes.length === 0) {
+        throw new HttpError(400, 'invalid_request', 'Invalid report payload (audio: empty recording).');
+      }
+      if (bytes.length > REPORT_LIMITS.maxAudioBytes) {
+        throw new HttpError(413, 'payload_too_large', 'Audio recording is too large to email.');
+      }
+      audio = {
+        bytes,
+        mimeType: parsed.data.audio.mimeType,
+        fileName: reportAudioFileName(code, parsed.data.audio.mimeType),
+      };
+    }
+
+    const report: PreparedReport = {
+      code,
+      hostName: parsed.data.hostName ?? null,
+      settings: parsed.data.settings,
+      startedAt: parsed.data.startedAt,
+      endedAt: parsed.data.endedAt,
+      listenerCount: parsed.data.listenerCount ?? null,
+      captions: parsed.data.captions,
+      audio,
+    };
+
+    try {
+      const sent = await sendReportEmail({
+        apiKey: config.RESEND_API_KEY ?? '',
+        from: config.REPORT_FROM_EMAIL,
+        to: config.REPORT_TO_EMAIL ?? '',
+        apiUrl: config.RESEND_API_URL,
+        timeoutMs: config.PROVIDER_TIMEOUT_MS,
+        report,
+      });
+      logger.info('Session report emailed', {
+        code,
+        captions: report.captions.length,
+        audioBytes: audio?.bytes.length ?? 0,
+        emailId: sent.id,
+      });
+      const response: SessionReportResponse = {
+        ok: true,
+        emailSent: true,
+        emailedTo: maskEmail(config.REPORT_TO_EMAIL ?? ''),
+        audioAttached: audio !== null,
+      };
+      sendJson(res, 200, response);
+    } catch (err) {
+      if (err instanceof EmailSendError) {
+        logger.warn('Session report email failed', { code, message: err.message });
+        throw new HttpError(502, 'email_failed', 'Could not send the session email. Try again later.');
+      }
+      throw err;
+    }
   };
 
   const server = createServer((req, res) => {

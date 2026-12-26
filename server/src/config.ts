@@ -57,6 +57,19 @@ const envSchema = z.object({
   /** Edge TTS voice name (optional, used when TTS_PROVIDER=edge). */
   EDGE_VOICE_NAME: optionalStr,
 
+  /** Session report emailing via Resend (https://resend.com). Disabled unless BOTH are set. */
+  RESEND_API_KEY: optionalKey,
+  REPORT_TO_EMAIL: z.preprocess(emptyToUndefined, z.string().email().optional()),
+  REPORT_FROM_EMAIL: z.preprocess(
+    emptyToUndefined,
+    z.string().min(3).default('ترجمة مباشرة <onboarding@resend.dev>'),
+  ),
+  /** Overridable for tests (point at a local mock mail endpoint). */
+  RESEND_API_URL: z.preprocess(emptyToUndefined, z.string().url().default('https://api.resend.com/emails')),
+  /** Max JSON body for session report uploads (audio base64 + transcript). Cloud Run caps requests at 32 MiB. */
+  MAX_REPORT_BYTES: z.coerce.number().int().min(1024).max(31 * 1024 * 1024).default(28 * 1024 * 1024),
+  REPORT_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(10),
+
   /** Gemini REST generateContent model used for machine translation. */
   GEMINI_MT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gemini-2.5-flash')),
 

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   GLOSSARY_LIMITS,
   LISTENER_MODE_IDS,
+  REPORT_LIMITS,
   SOURCE_LANG_CODES,
   TARGET_DIALECT_IDS,
   type ListenerMode,
@@ -51,6 +52,40 @@ export const createSessionSchema = z
     settings: sessionSettingsSchema,
     hostName: z.string().trim().min(1).max(60).optional(),
     glossary: glossarySchema.optional(),
+  })
+  .strict();
+
+export const reportMimeSchema = z.enum(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg']);
+
+const reportCaptionSchema = z
+  .object({
+    source: z.string().max(REPORT_LIMITS.maxCaptionSourceChars),
+    arabic: z.string().max(REPORT_LIMITS.maxCaptionArabicChars),
+    dialect: dialectSchema,
+    ts: z.number().finite().nonnegative(),
+    sourceLang: z.string().max(16).optional(),
+  })
+  .strict();
+
+const reportAudioSchema = z
+  .object({
+    mimeType: reportMimeSchema,
+    base64: z
+      .string()
+      .min(4)
+      .max(Math.ceil(REPORT_LIMITS.maxAudioBytes / 3) * 4 + 64),
+  })
+  .strict();
+
+export const sessionReportSchema = z
+  .object({
+    hostName: z.string().trim().max(REPORT_LIMITS.maxHostNameChars).optional(),
+    settings: sessionSettingsSchema,
+    startedAt: z.number().int().nonnegative(),
+    endedAt: z.number().int().nonnegative(),
+    listenerCount: z.number().int().min(0).max(100_000).optional(),
+    captions: z.array(reportCaptionSchema).max(REPORT_LIMITS.maxCaptions),
+    audio: reportAudioSchema.optional(),
   })
   .strict();
 

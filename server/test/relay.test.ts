@@ -1,3 +1,4 @@
+import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 import {
@@ -7,6 +8,7 @@ import {
   type CreateSessionResponse,
   type PublicConfig,
   type SessionInfo,
+  type SessionReportResponse,
 } from '@assembly/shared';
 import { createRelay, type RelayApp } from '../src/app';
 import { loadConfig, type Config } from '../src/config';
@@ -650,5 +652,247 @@ describe('Relay host lifecycle', () => {
     expect(state.history).toHaveLength(1);
     expect(state.history[0]).toMatchObject({ id: 1, dialect: 'msa' });
     expect(typeof state.history[0].arabic).toBe('string');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Session report email
+// ---------------------------------------------------------------------------
+
+interface MockMailRequest {
+  headers: Record<string, string | string[] | undefined>;
+  body: Record<string, any>;
+}
+
+interface MockMailServer {
+  url: string;
+  requests: MockMailRequest[];
+  close(): Promise<void>;
+}
+
+async function startMockMail(
+  respond?: (body: Record<string, any>) => { status: number; body: unknown },
+): Promise<MockMailServer> {
+  const requests: MockMailRequest[] = [];
+  const server: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, any>;
+      requests.push({ headers: req.headers, body });
+      const reply = respond ? respond(body) : { status: 200, body: { id: `email_${requests.length}` } };
+      const payload = JSON.stringify(reply.body);
+      res.writeHead(reply.status, { 'Content-Type': 'application/json' });
+      res.end(payload);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/emails`,
+    requests,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+        server.closeAllConnections();
+      }),
+  };
+}
+
+const REPORT_STARTED_AT = 1_700_000_000_000;
+
+function reportBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    hostName: 'الأخ يوسف',
+    settings: { sourceLang: 'en', dialect: 'msa' },
+    startedAt: REPORT_STARTED_AT,
+    endedAt: REPORT_STARTED_AT + 60_000,
+    listenerCount: 3,
+    captions: [
+      {
+        source: 'For God so loved the world',
+        arabic: 'لأنه هكذا أحب الله العالم',
+        dialect: 'msa',
+        ts: REPORT_STARTED_AT + 12_000,
+        sourceLang: 'en',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe('Session report email', () => {
+  it('advertises email reporting as disabled and rejects report posts when unconfigured', async () => {
+    const { base } = await startRelay();
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config.reporting).toEqual({ email: false });
+
+    const created = await createSession(base);
+    const res = await postJson<{ error: { code: string } }>(
+      `${base}/api/sessions/${created.code}/report`,
+      reportBody(),
+      { 'x-host-token': created.hostToken },
+    );
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('reporting_disabled');
+  });
+
+  it('emails the transcript and audio attachment to the configured inbox', async () => {
+    const mail = await startMockMail();
+    try {
+      const { base, wsBase } = await startRelay({
+        RESEND_API_KEY: 're_test_key',
+        REPORT_TO_EMAIL: 'osama.sla@gmail.com',
+        RESEND_API_URL: mail.url,
+      });
+      const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+      expect(config.reporting).toEqual({ email: true });
+
+      const created = await createSession(base);
+
+      const badToken = await postJson<{ error: { code: string } }>(
+        `${base}/api/sessions/${created.code}/report`,
+        reportBody(),
+        { 'x-host-token': 'wrong-token' },
+      );
+      expect(badToken.status).toBe(401);
+      expect(badToken.body.error.code).toBe('host_auth_failed');
+
+      const audioBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]);
+      const sent = await postJson<SessionReportResponse>(
+        `${base}/api/sessions/${created.code}/report`,
+        reportBody({ audio: { mimeType: 'audio/webm', base64: audioBytes.toString('base64') } }),
+        { 'x-host-token': created.hostToken },
+      );
+      expect(sent.status).toBe(200);
+      expect(sent.body).toEqual({
+        ok: true,
+        emailSent: true,
+        emailedTo: 'os***@gmail.com',
+        audioAttached: true,
+      });
+
+      expect(mail.requests).toHaveLength(1);
+      const request = mail.requests[0]!;
+      expect(request.headers.authorization).toBe('Bearer re_test_key');
+      expect(request.body.to).toEqual(['osama.sla@gmail.com']);
+      expect(request.body.subject).toContain(created.code);
+      expect(request.body.text).toContain('For God so loved the world');
+      expect(request.body.text).toContain('لأنه هكذا أحب الله العالم');
+      expect(request.body.text).toContain('الأخ يوسف');
+      expect(request.body.text).toContain('00:12');
+      expect(request.body.html).toContain('dir="rtl"');
+      expect(request.body.html).toContain('لأنه هكذا أحب الله العالم');
+      expect(request.body.attachments).toHaveLength(1);
+      expect(request.body.attachments[0].filename).toBe(`session-${created.code}.webm`);
+      expect(request.body.attachments[0].content).toBe(audioBytes.toString('base64'));
+      expect(JSON.stringify(request.body)).not.toContain(created.hostToken);
+
+      // The host can still save the session after ending it (no audio attached).
+      const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+      await host.opened;
+      await host.waitFor((m) => m.type === 'room-state');
+      host.sendJson({ type: 'end-session' });
+      await host.waitFor((m) => m.type === 'room-ended');
+      await host.waitClose();
+
+      const afterEnd = await postJson<SessionReportResponse>(
+        `${base}/api/sessions/${created.code}/report`,
+        reportBody(),
+        { 'x-host-token': created.hostToken },
+      );
+      expect(afterEnd.status).toBe(200);
+      expect(afterEnd.body.audioAttached).toBe(false);
+      expect(mail.requests).toHaveLength(2);
+      expect(mail.requests[1]!.body.attachments).toBeUndefined();
+    } finally {
+      await mail.close();
+    }
+  });
+
+  it('validates report payloads, caps body size and surfaces provider failures', async () => {
+    const mail = await startMockMail(() => ({ status: 422, body: { message: 'invalid from address' } }));
+    try {
+      const { base } = await startRelay({
+        RESEND_API_KEY: 're_test_key',
+        REPORT_TO_EMAIL: 'owner@example.com',
+        RESEND_API_URL: mail.url,
+        MAX_REPORT_BYTES: '4096',
+        REPORT_RATE_LIMIT_PER_MINUTE: '1000',
+      });
+      const created = await createSession(base);
+      const headers = { 'x-host-token': created.hostToken };
+      const url = `${base}/api/sessions/${created.code}/report`;
+
+      expect((await postJson(`${base}/api/sessions/abc/report`, reportBody(), headers)).status).toBe(400);
+      expect(
+        (
+          await postJson(
+            url,
+            reportBody({ captions: [{ source: 'x', arabic: 'y', dialect: 'klingon', ts: 1 }] }),
+            headers,
+          )
+        ).status,
+      ).toBe(400);
+      expect((await postJson(url, reportBody({ extra: true }), headers)).status).toBe(400);
+      expect(
+        (
+          await postJson(
+            url,
+            reportBody({ audio: { mimeType: 'audio/webm', base64: '!!!not-base64!!!' } }),
+            headers,
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await postJson(
+            url,
+            reportBody({ audio: { mimeType: 'video/mp4', base64: 'AAAA' } }),
+            headers,
+          )
+        ).status,
+      ).toBe(400);
+
+      const tooBig = await postJson<{ error: { code: string } }>(
+        url,
+        reportBody({ captions: [{ source: 'x'.repeat(5000), arabic: 'y', dialect: 'msa', ts: 1 }] }),
+        headers,
+      );
+      expect(tooBig.status).toBe(413);
+      expect(tooBig.body.error.code).toBe('payload_too_large');
+
+      // Valid payload reaches the provider, which rejects it -> 502 email_failed.
+      const failed = await postJson<{ error: { code: string } }>(url, reportBody(), headers);
+      expect(failed.status).toBe(502);
+      expect(failed.body.error.code).toBe('email_failed');
+      expect(mail.requests).toHaveLength(1);
+      expect(mail.requests[0]!.body.to).toEqual(['owner@example.com']);
+    } finally {
+      await mail.close();
+    }
+  });
+
+  it('rate-limits report requests per client', async () => {
+    const mail = await startMockMail();
+    try {
+      const { base } = await startRelay({
+        RESEND_API_KEY: 're_test_key',
+        REPORT_TO_EMAIL: 'owner@example.com',
+        RESEND_API_URL: mail.url,
+        REPORT_RATE_LIMIT_PER_MINUTE: '2',
+      });
+      const created = await createSession(base);
+      const headers = { 'x-host-token': created.hostToken };
+      const url = `${base}/api/sessions/${created.code}/report`;
+      expect((await postJson(url, reportBody(), headers)).status).toBe(200);
+      expect((await postJson(url, reportBody(), headers)).status).toBe(200);
+      const limited = await postJson<{ error: { code: string } }>(url, reportBody(), headers);
+      expect(limited.status).toBe(429);
+      expect(limited.body.error.code).toBe('rate_limited');
+    } finally {
+      await mail.close();
+    }
   });
 });

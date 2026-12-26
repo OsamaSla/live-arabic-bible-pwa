@@ -187,6 +187,16 @@ export interface SessionInfo {
   glossary?: GlossaryEntry[];
 }
 
+/** Limits for saving/emailing a finished session (transcript + optional recording). */
+export const REPORT_LIMITS = {
+  maxCaptions: 2000,
+  maxCaptionSourceChars: 2000,
+  maxCaptionArabicChars: 4000,
+  maxHostNameChars: 60,
+  /** Max raw audio attached to a session email (before base64). Cloud Run caps requests at 32 MiB. */
+  maxAudioBytes: 20 * 1024 * 1024,
+} as const;
+
 export interface PublicConfig {
   demoMode: boolean;
   protocolVersion: number;
@@ -194,6 +204,43 @@ export interface PublicConfig {
   audio: { inSampleRate: number; outSampleRate: number };
   limits: { maxListenersPerRoom: number; roomTtlMinutes: number };
   auth: { required: boolean };
+  /** Session saving features available on this relay. */
+  reporting: { email: boolean };
+}
+
+/** One translated segment included in a saved session report. */
+export interface ReportCaption {
+  source: string;
+  arabic: string;
+  dialect: TargetDialect;
+  ts: number;
+  sourceLang?: string;
+}
+
+export interface ReportAudio {
+  /** Base MIME type without codec parameters (audio/webm, audio/ogg, audio/mp4, audio/mpeg). */
+  mimeType: string;
+  /** Base64-encoded recording. */
+  base64: string;
+}
+
+/** Host → POST /api/sessions/:code/report (authenticated with the host token). */
+export interface SessionReportRequest {
+  hostName?: string;
+  settings: SessionSettings;
+  startedAt: number;
+  endedAt: number;
+  listenerCount?: number;
+  captions: ReportCaption[];
+  audio?: ReportAudio;
+}
+
+export interface SessionReportResponse {
+  ok: true;
+  emailSent: boolean;
+  /** Masked recipient address (e.g. "os***@gmail.com"). */
+  emailedTo: string | null;
+  audioAttached: boolean;
 }
 
 /** ---------- WebSocket protocol (JSON control frames) ---------- */
