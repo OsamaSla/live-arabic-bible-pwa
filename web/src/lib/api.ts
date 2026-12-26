@@ -1,4 +1,5 @@
 import {
+  AUDIO_IN_SAMPLE_RATE,
   apiBaseUrl,
   wsUrlFromApiBase,
   type CreateSessionRequest,
@@ -10,7 +11,10 @@ import {
   type SessionReportResponse,
   type TargetDialect,
   type TargetLang,
+  type TranscribeChunkRequest,
+  type TranscribeChunkResponse,
 } from '@assembly/shared';
+import { pcm16ToBase64 } from './chunkStt';
 import { apiBase, env } from '../env';
 
 export class ApiError extends Error {
@@ -83,6 +87,26 @@ export function sendSessionReport(
   payload: SessionReportRequest,
 ): Promise<SessionReportResponse> {
   return request<SessionReportResponse>(`/api/sessions/${encodeURIComponent(code)}/report`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'x-host-token': hostToken },
+  });
+}
+
+/** Uploads one short PCM16 chunk for relay-side STT (mobile / silent Web Speech fallback). */
+export function transcribeSessionChunk(
+  code: string,
+  hostToken: string,
+  pcm: Int16Array,
+): Promise<TranscribeChunkResponse> {
+  const payload: TranscribeChunkRequest = {
+    audio: {
+      encoding: 'pcm_s16le',
+      sampleRate: AUDIO_IN_SAMPLE_RATE,
+      base64: pcm16ToBase64(pcm),
+    },
+  };
+  return request<TranscribeChunkResponse>(`/api/sessions/${encodeURIComponent(code)}/transcribe`, {
     method: 'POST',
     body: JSON.stringify(payload),
     headers: { 'x-host-token': hostToken },

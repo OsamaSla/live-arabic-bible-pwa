@@ -5,6 +5,7 @@ import {
   pickArabicVoice,
   pickVoiceForLang,
   recognitionLangForSource,
+  shouldUseServerSttFirst,
   ttsLangForDialect,
   ttsLangForTarget,
 } from '../src/lib/speech';
@@ -17,6 +18,13 @@ class FakeRecognition {
   interimResults = false;
   maxAlternatives = 1;
   onstart: (() => void) | null = null;
+  onaudiostart: (() => void) | null = null;
+  onaudioend: (() => void) | null = null;
+  onsoundstart: (() => void) | null = null;
+  onsoundend: (() => void) | null = null;
+  onspeechstart: (() => void) | null = null;
+  onspeechend: (() => void) | null = null;
+  onnomatch: (() => void) | null = null;
   onresult: ((event: unknown) => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
   onend: (() => void) | null = null;
@@ -203,6 +211,62 @@ describe('BrowserStt mobile failure handling', () => {
     expect(onFinal).toHaveBeenCalledWith('مرحبا');
     expect(onActivity).not.toHaveBeenCalled();
     stt.stop();
+  });
+
+  it('prefers server STT directly on mobile user agents', () => {
+    expect(
+      shouldUseServerSttFirst(
+        'Mozilla/5.0 (Linux; Android 15; SM-S938B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36',
+      ),
+    ).toBe(true);
+    expect(
+      shouldUseServerSttFirst(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe(true);
+    expect(
+      shouldUseServerSttFirst(
+        'Mozilla/5.0 (iPad; CPU OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe(true);
+    expect(
+      shouldUseServerSttFirst(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0',
+      ),
+    ).toBe(false);
+  });
+
+  it('emits state transitions and exact error codes without transcript text', () => {
+    vi.stubGlobal('window', { webkitSpeechRecognition: FakeRecognition });
+    const onDiagnostic = vi.fn();
+    const stt = new BrowserStt('ar-SA', { onFinal: vi.fn(), onDiagnostic });
+    stt.start();
+    const rec = FakeRecognition.instances[0]!;
+    rec.onaudiostart?.();
+    rec.onsoundstart?.();
+    rec.onspeechstart?.();
+    rec.onnomatch?.();
+    rec.onerror?.({ error: 'network' });
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: false, length: 1, 0: { transcript: 'سر' } } },
+    });
+    const events = onDiagnostic.mock.calls.map(([event]) => event);
+    expect(events.map((event) => event.type)).toEqual([
+      'spawn',
+      'start',
+      'audiostart',
+      'soundstart',
+      'speechstart',
+      'nomatch',
+      'error',
+      'result',
+    ]);
+    expect(events).toContainEqual({ type: 'error', code: 'network' });
+    expect(events[7]).toEqual({ type: 'result', detail: 'interim' });
+    expect(JSON.stringify(events)).not.toContain('سر');
+    stt.stop();
+    expect(onDiagnostic.mock.calls.map(([event]) => event.type)).toContain('stop');
   });
 
   it('signals activity for interim results without emitting a final', () => {

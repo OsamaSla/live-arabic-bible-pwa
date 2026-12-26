@@ -10,6 +10,19 @@ const RECOGNITION_LANG: Record<Exclude<SourceLang, 'auto'>, string> = {
   fr: 'fr-FR',
 };
 
+/**
+ * Mobile browsers can expose Web Speech yet stay silent or monopolise the
+ * microphone so that getUserMedia frames stop. When relay transcription is
+ * available, use it directly on mobile instead of racing Web Speech.
+ */
+export function shouldUseServerSttFirst(
+  userAgent: string = typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
+    ? navigator.userAgent
+    : '',
+): boolean {
+  return /\bAndroid\b|\biPhone\b|\biPad\b|\biPod\b/i.test(userAgent);
+}
+
 /** Browser Web Speech locale for Arabic speech, following the host's dialect picker. */
 const ARABIC_RECOGNITION_LANG: Record<TargetDialect, string> = {
   msa: 'ar-SA',
@@ -135,12 +148,43 @@ export interface SpeechRecognitionErrorEventLike {
   message?: string;
 }
 
+export interface SpeechDiagnosticEvent {
+  /** Recognition lifecycle/state transition, or a coded error. */
+  type:
+    | 'spawn'
+    | 'start'
+    | 'audiostart'
+    | 'audioend'
+    | 'soundstart'
+    | 'soundend'
+    | 'speechstart'
+    | 'speechend'
+    | 'result'
+    | 'nomatch'
+    | 'error'
+    | 'end'
+    | 'restart'
+    | 'start-failed'
+    | 'stop';
+  /** Exact SpeechRecognition error code (e.g. audio-capture, network, no-speech). */
+  code?: string;
+  /** Safe context: language tag, delay, result kind. Never transcript text. */
+  detail?: string;
+}
+
 export interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   onstart: (() => void) | null;
+  onaudiostart?: (() => void) | null;
+  onaudioend?: (() => void) | null;
+  onsoundstart?: (() => void) | null;
+  onsoundend?: (() => void) | null;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
+  onnomatch?: (() => void) | null;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
@@ -174,6 +218,8 @@ export interface BrowserSttHandlers {
   /** Called when interim (not yet final) results arrive, proving recognition is alive. */
   onActivity?: () => void;
   onError?: (message: string, code?: BrowserSttErrorCode) => void;
+  /** Diagnostics stream: state transitions and exact error codes, never text. */
+  onDiagnostic?: (event: SpeechDiagnosticEvent) => void;
 }
 
 const STT_RESTART_DELAY_MS = 300;
@@ -208,9 +254,18 @@ export class BrowserStt {
     return this.currentLang;
   }
 
+  private emit(event: SpeechDiagnosticEvent): void {
+    try {
+      this.handlers.onDiagnostic?.(event);
+    } catch {
+      // Diagnostics must never break recognition.
+    }
+  }
+
   start(): void {
     if (this.running) return;
     if (!this.ctor) {
+      this.emit({ type: 'start-failed', code: 'unsupported' });
       this.handlers.onError?.('متصفحك لا يدعم التعرّف على الكلام. استخدم Chrome أو Edge أو Safari.');
       return;
     }
@@ -220,26 +275,14 @@ export class BrowserStt {
   }
 
   stop(): void {
+    const wasRunning = this.running;
     this.running = false;
     this.startFailures = 0;
     this.clearTimer();
     const rec = this.recognition;
     this.recognition = null;
-    if (rec) {
-      rec.onstart = null;
-      rec.onresult = null;
-      rec.onerror = null;
-      rec.onend = null;
-      try {
-        rec.abort();
-      } catch {
-        try {
-          rec.stop();
-        } catch {
-          // ignore
-        }
-      }
-    }
+    this.detach(rec);
+    if (wasRunning) this.emit({ type: 'stop' });
   }
 
   setLanguage(language: string): void {
@@ -257,12 +300,16 @@ export class BrowserStt {
     }
   }
 
-  private detachCurrent(): void {
-    this.clearTimer();
-    const rec = this.recognition;
-    this.recognition = null;
+  private detach(rec: SpeechRecognitionLike | null): void {
     if (!rec) return;
     rec.onstart = null;
+    rec.onaudiostart = null;
+    rec.onaudioend = null;
+    rec.onsoundstart = null;
+    rec.onsoundend = null;
+    rec.onspeechstart = null;
+    rec.onspeechend = null;
+    rec.onnomatch = null;
     rec.onresult = null;
     rec.onerror = null;
     rec.onend = null;
@@ -277,8 +324,16 @@ export class BrowserStt {
     }
   }
 
+  private detachCurrent(): void {
+    this.clearTimer();
+    const rec = this.recognition;
+    this.recognition = null;
+    this.detach(rec);
+  }
+
   private scheduleRestart(delay: number): void {
     this.clearTimer();
+    this.emit({ type: 'restart', detail: `${delay}ms` });
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
       if (this.running) this.spawn();
@@ -292,10 +347,19 @@ export class BrowserStt {
     rec.continuous = true;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
+    this.emit({ type: 'spawn', detail: this.currentLang });
 
     rec.onstart = () => {
       this.startFailures = 0;
+      this.emit({ type: 'start' });
     };
+    rec.onaudiostart = () => this.emit({ type: 'audiostart' });
+    rec.onaudioend = () => this.emit({ type: 'audioend' });
+    rec.onsoundstart = () => this.emit({ type: 'soundstart' });
+    rec.onsoundend = () => this.emit({ type: 'soundend' });
+    rec.onspeechstart = () => this.emit({ type: 'speechstart' });
+    rec.onspeechend = () => this.emit({ type: 'speechend' });
+    rec.onnomatch = () => this.emit({ type: 'nomatch' });
 
     rec.onresult = (event) => {
       let sawResult = false;
@@ -309,12 +373,17 @@ export class BrowserStt {
         const text = (result[0]?.transcript ?? '').trim();
         if (text) this.handlers.onFinal(text);
       }
+      if (sawResult) {
+        this.emit({ type: 'result', detail: sawFinal ? 'final' : 'interim' });
+      }
       if (sawResult && !sawFinal) this.handlers.onActivity?.();
     };
 
     rec.onerror = (event) => {
       if (!this.running) return;
       const code = event.error;
+      // Surface every exact browser error code, even benign ones like no-speech.
+      this.emit({ type: 'error', code });
       if (code === 'no-speech' || code === 'aborted') return;
       if (code === 'not-allowed') {
         this.running = false;
@@ -358,6 +427,7 @@ export class BrowserStt {
 
     rec.onend = () => {
       if (this.recognition === rec) this.recognition = null;
+      this.emit({ type: 'end' });
       if (!this.running) return;
       this.scheduleRestart(STT_RESTART_DELAY_MS);
     };
@@ -368,6 +438,7 @@ export class BrowserStt {
     } catch (err) {
       this.recognition = null;
       const name = (err as { name?: string } | null | undefined)?.name ?? '';
+      this.emit({ type: 'start-failed', code: name || 'exception' });
       if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
         this.running = false;
         this.handlers.onError?.(

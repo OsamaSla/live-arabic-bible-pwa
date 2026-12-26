@@ -16,7 +16,15 @@ import {
   type SourceLang,
   type TargetDialect,
 } from '@assembly/shared';
-import { ApiError, createSession, fetchPublicConfig, relayWsUrl, sendSessionReport } from '../lib/api';
+import {
+  ApiError,
+  createSession,
+  fetchPublicConfig,
+  relayWsUrl,
+  sendSessionReport,
+  transcribeSessionChunk,
+} from '../lib/api';
+import { ChunkSttFallback, isAudiblePcm } from '../lib/chunkStt';
 import { AppError, describeError } from '../lib/errors';
 import { env } from '../env';
 import {
@@ -37,7 +45,12 @@ import {
   sessionFileBase,
   type EndedReportData,
 } from '../lib/report';
-import { BrowserStt, languageCodeForRecognition, recognitionLangForSource } from '../lib/speech';
+import {
+  BrowserStt,
+  languageCodeForRecognition,
+  recognitionLangForSource,
+  shouldUseServerSttFirst,
+} from '../lib/speech';
 import { joinUrlFor } from '../lib/room';
 import { readStored, writeStored, toArabicDigits } from '../lib/format';
 import { cleanGlossary, glossaryEquals, parseStoredGlossary, serializeGlossary } from '../lib/glossary';
@@ -179,6 +192,28 @@ function HostTopBar() {
  * captions, mic meter, pause, live language changes, end session).
  * The Arabic translation dialect is chosen per listener on the join page.
  */
+type SttDiagSource = 'web-speech' | 'client' | 'relay' | 'chunk';
+
+interface SttDiagnosticEntry {
+  id: number;
+  at: number;
+  source: SttDiagSource;
+  type: string;
+  code?: string;
+  detail?: string;
+}
+
+const STT_NO_TRANSCRIPT_TIMEOUT_MS = 4000;
+
+const STT_DIAG_SOURCE_LABELS: Record<SttDiagSource, string> = {
+  'web-speech': 'المتصفح',
+  client: 'التبديل',
+  relay: 'الخادم',
+  chunk: 'المقاطع',
+};
+
+const formatDiagTime = (at: number): string => new Date(at).toTimeString().slice(0, 8);
+
 export default function HostPage() {
   const [cfg, setCfg] = useState<PublicConfig | null>(null);
   const [cfgError, setCfgError] = useState<string | null>(null);
@@ -205,6 +240,7 @@ export default function HostPage() {
   );
   const [appliedGlossary, setAppliedGlossary] = useState<GlossaryEntry[]>([]);
   const [startError, setStartError] = useState<string | null>(null);
+  const [cfgLoaded, setCfgLoaded] = useState(false);
 
   const [session, setSession] = useState<SessionHandle | null>(null);
   const sessionRef = useRef<SessionHandle | null>(null);
@@ -225,13 +261,26 @@ export default function HostPage() {
 
   const captureRef = useRef<MicCapture | null>(null);
   const sttRef = useRef<BrowserStt | null>(null);
+  const chunkSttRef = useRef<ChunkSttFallback | null>(null);
   const clientSttRef = useRef(false);
   const sttFallbackAvailableRef = useRef(false);
   const sttFallbackActiveRef = useRef(false);
+  const serverSttDirectRef = useRef(false);
+  const wsRelayFallbackRef = useRef(false);
+  const wsPcmStreamRef = useRef(false);
   const pendingSttErrorRef = useRef<string | null>(null);
+  const pendingChunkReasonRef = useRef<string | null>(null);
+  const noTranscriptTimerRef = useRef<number | null>(null);
+  const chunkFailuresRef = useRef(0);
   const lastSttActivityRef = useRef(0);
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const wake = useWakeLock(phase === 'studio');
+
+  // STT diagnostics shown in the studio (state transitions + exact error codes;
+  // never transcript text or audio).
+  const [sttDiagnostics, setSttDiagnostics] = useState<SttDiagnosticEntry[]>([]);
+  const [sttDiagOpen, setSttDiagOpen] = useState(false);
+  const sttDiagIdRef = useRef(0);
 
   // Optional local recording + saved-session report state.
   const [recordAudio, setRecordAudio] = useState<boolean>(() => readStored(LS_RECORD) !== '0');
@@ -290,21 +339,157 @@ export default function HostPage() {
 
   const FALLBACK_SWITCH_NOTICE =
     'تعذّر التعرّف على الكلام داخل المتصفح. تم التبديل تلقائيًا إلى التعرّف على الكلام عبر الخادم؛ ستظهر الترجمة بعد لحظات.';
+  const SERVER_STT_NOTICE =
+    'يعمل التعرّف على الكلام عبر الخادم على هذا الجهاز؛ ستظهر الترجمة بعد لحظات.';
 
-  /**
-   * Stops Web Speech and asks the relay to transcribe host audio instead.
-   * Returns false when this relay has no server fallback configured.
-   */
-  function requestServerSttFallback(code: string): boolean {
-    if (sttFallbackActiveRef.current) return true;
+  function pushSttDiag(
+    source: SttDiagSource,
+    type: string,
+    extra?: { code?: string; detail?: string },
+  ): void {
+    const entry: SttDiagnosticEntry = {
+      id: (sttDiagIdRef.current += 1),
+      at: Date.now(),
+      source,
+      type,
+      ...(extra?.code ? { code: extra.code } : {}),
+      ...(extra?.detail ? { detail: extra.detail } : {}),
+    };
+    try {
+      // Safe diagnostics only: never log transcript text, audio or tokens.
+      // eslint-disable-next-line no-console
+      console.info('[stt]', source, type, entry.code ?? '-', entry.detail ?? '');
+    } catch {
+      // ignore
+    }
+    setSttDiagnostics((prev) => {
+      const next = [...prev, entry];
+      return next.length > 60 ? next.slice(next.length - 60) : next;
+    });
+    if (
+      type.includes('fallback') ||
+      type.includes('timeout') ||
+      type === 'error' ||
+      type === 'chunk-error' ||
+      type === 'start-failed'
+    ) {
+      setSttDiagOpen(true);
+    }
+  }
+
+  function stopNoTranscriptWatchdog(): void {
+    if (noTranscriptTimerRef.current !== null) {
+      window.clearTimeout(noTranscriptTimerRef.current);
+      noTranscriptTimerRef.current = null;
+    }
+  }
+
+  /** Arms the 4 s desktop watchdog once audible speech starts without a transcript. */
+  function armNoTranscriptWatchdog(): void {
+    if (noTranscriptTimerRef.current !== null) return;
+    if (!clientSttRef.current || sttFallbackActiveRef.current || pausedRef.current) return;
+    if (!sttFallbackAvailableRef.current || !sttRef.current) return;
+    noTranscriptTimerRef.current = window.setTimeout(() => {
+      noTranscriptTimerRef.current = null;
+      if (phaseRef.current !== 'studio' || pausedRef.current) return;
+      if (sttFallbackActiveRef.current || !clientSttRef.current) return;
+      if (!sttFallbackAvailableRef.current) return;
+      pushSttDiag('client', 'no-transcript-timeout', { detail: `${STT_NO_TRANSCRIPT_TIMEOUT_MS}ms` });
+      activateServerFallback('no-transcript');
+    }, STT_NO_TRANSCRIPT_TIMEOUT_MS);
+  }
+
+  function stopChunkStt(): void {
+    const fallback = chunkSttRef.current;
+    chunkSttRef.current = null;
+    if (fallback) fallback.stop();
+  }
+
+  /** Starts chunked REST STT on the existing mic stream (mobile / silent Web Speech). */
+  function startChunkStt(reason: string): boolean {
+    if (chunkSttRef.current) return true;
     if (!sttFallbackAvailableRef.current) return false;
-    sttFallbackActiveRef.current = true;
+    const active = sessionRef.current;
+    const token = hostTokenRef.current;
+    const stream = captureRef.current?.getMediaStream() ?? null;
+    if (!active || !token || !stream || !ChunkSttFallback.isSupported()) return false;
     stopBrowserStt();
-    const sent =
-      relaySocketRef.current?.sendJson({ type: 'browser-stt-error', code }) ?? false;
-    if (!sent) pendingSttErrorRef.current = code;
+    stopNoTranscriptWatchdog();
+    chunkFailuresRef.current = 0;
+    const fallback = new ChunkSttFallback({
+      stream,
+      onChunk: async (pcm) => {
+        if (phaseRef.current !== 'studio' || chunkSttRef.current !== fallback) return;
+        const result = await transcribeSessionChunk(active.code, token, pcm);
+        chunkFailuresRef.current = 0;
+        if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
+          pushSttDiag('relay', 'chunk-result', { detail: result.text.trim() ? 'text' : 'empty' });
+        }
+      },
+      onDiagnostic: (event) => {
+        pushSttDiag('chunk', event.type, {
+          ...(event.type === 'chunk-error' ? { code: event.detail ?? 'error' } : {}),
+          ...(event.detail && event.type !== 'chunk-error' ? { detail: event.detail } : {}),
+        });
+      },
+      onError: (error) => {
+        if (chunkSttRef.current !== fallback) return;
+        chunkFailuresRef.current += 1;
+        pushSttDiag('chunk', 'chunk-error', {
+          code: error.name || 'error',
+          detail: error.message.slice(0, 120),
+        });
+        if (chunkFailuresRef.current >= 2) {
+          startRelayWsFallback('chunk-failed');
+        } else {
+          setNotice('تعذّر تفريغ أحد مقاطع الصوت عبر الخادم؛ تجري إعادة المحاولة تلقائيًا.');
+        }
+      },
+    });
+    if (!fallback.start()) {
+      pushSttDiag('chunk', 'chunk-error', { code: 'unsupported', detail: 'MediaRecorder' });
+      return false;
+    }
+    chunkSttRef.current = fallback;
+    sttFallbackActiveRef.current = true;
+    wsRelayFallbackRef.current = false;
+    wsPcmStreamRef.current = false;
+    fallback.setPaused(pausedRef.current);
+    pushSttDiag('client', 'chunk-fallback', { code: reason });
+    setNotice(reason === 'mobile' ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+    return true;
+  }
+
+  /** Relay WS streaming fallback (continuous PCM buffer on the relay). */
+  function startRelayWsFallback(reason: string): boolean {
+    if (!sttFallbackAvailableRef.current) return false;
+    stopBrowserStt();
+    const chunk = chunkSttRef.current;
+    chunkSttRef.current = null;
+    if (chunk) chunk.stop();
+    stopNoTranscriptWatchdog();
+    sttFallbackActiveRef.current = true;
+    wsRelayFallbackRef.current = true;
+    wsPcmStreamRef.current = true;
+    const sent = relaySocketRef.current?.sendJson({ type: 'browser-stt-error', code: reason }) ?? false;
+    if (!sent) pendingSttErrorRef.current = reason;
+    pushSttDiag('client', 'relay-fallback', { code: reason });
     setNotice(FALLBACK_SWITCH_NOTICE);
     return true;
+  }
+
+  /**
+   * Stops Web Speech and moves to automatic server transcription: chunked REST
+   * upload when supported, otherwise the relay's PCM streaming fallback.
+   */
+  function activateServerFallback(reason: string): boolean {
+    if (sttFallbackActiveRef.current) return true;
+    if (!sttFallbackAvailableRef.current) return false;
+    stopNoTranscriptWatchdog();
+    if (ChunkSttFallback.isSupported() && captureRef.current?.getMediaStream()) {
+      if (startChunkStt(reason)) return true;
+    }
+    return startRelayWsFallback(reason);
   }
 
   /** Creates (once) the host-side Web Speech recognition helper. */
@@ -313,22 +498,31 @@ export default function HostPage() {
     if (!BrowserStt.isSupported()) return null;
     const stt = new BrowserStt(recognitionLangForSource(source, dialect), {
       onFinal: (text) => {
+        stopNoTranscriptWatchdog();
         if (sttFallbackActiveRef.current) return;
         const language = languageCodeForRecognition(stt.lang);
         relaySocketRef.current?.sendJson({ type: 'transcript', text, ...(language ? { language } : {}) });
       },
       onActivity: () => {
         if (sttFallbackActiveRef.current || !sttFallbackAvailableRef.current) return;
+        stopNoTranscriptWatchdog();
         const now = Date.now();
         if (now - lastSttActivityRef.current < 500) return;
         lastSttActivityRef.current = now;
         relaySocketRef.current?.sendJson({ type: 'browser-stt-activity' });
       },
+      onDiagnostic: (event) => {
+        pushSttDiag('web-speech', event.type, {
+          ...(event.code ? { code: event.code } : {}),
+          ...(event.detail ? { detail: event.detail } : {}),
+        });
+        if (event.type === 'result') stopNoTranscriptWatchdog();
+      },
       onError: (message, code) => {
         const errorCode = code ?? 'unknown';
         // Any Web Speech failure (including a silent Android recognizer) can
-        // fall back to relay-side transcription of the same microphone stream.
-        if (requestServerSttFallback(errorCode)) return;
+        // fall back to server transcription of the same microphone stream.
+        if (activateServerFallback(errorCode)) return;
         // Some mobile browsers cannot share the microphone between getUserMedia
         // (meter/recorder) and the system speech recognizer. Release our capture
         // so recognition can continue; translation matters more than recording.
@@ -347,7 +541,7 @@ export default function HostPage() {
           });
           return;
         }
-        setNotice(message);
+        setNotice(`${message} (${errorCode})`);
       },
     });
     sttRef.current = stt;
@@ -355,6 +549,7 @@ export default function HostPage() {
   }
 
   function stopBrowserStt(): void {
+    stopNoTranscriptWatchdog();
     sttRef.current?.stop();
     sttRef.current = null;
   }
@@ -386,10 +581,12 @@ export default function HostPage() {
         clientSttRef.current = c.providers.stt === 'browser';
         sttFallbackAvailableRef.current = c.sttFallback === true;
         setCfgError(null);
+        setCfgLoaded(true);
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setCfgError(describeError(err));
+        setCfgLoaded(true);
       });
     return () => controller.abort();
   }, []);
@@ -424,6 +621,10 @@ export default function HostPage() {
       const stt = sttRef.current;
       sttRef.current = null;
       stt?.stop();
+      const chunk = chunkSttRef.current;
+      chunkSttRef.current = null;
+      if (chunk) chunk.stop();
+      stopNoTranscriptWatchdog();
       const recorder = recorderRef.current;
       recorderRef.current = null;
       if (recorder) void recorder.stop();
@@ -483,8 +684,15 @@ export default function HostPage() {
       captureRef.current = null;
       if (capture) void capture.stop();
       stopBrowserStt();
+      stopChunkStt();
+      stopNoTranscriptWatchdog();
       sttFallbackActiveRef.current = false;
+      serverSttDirectRef.current = false;
+      wsRelayFallbackRef.current = false;
+      wsPcmStreamRef.current = false;
       pendingSttErrorRef.current = null;
+      pendingChunkReasonRef.current = null;
+      chunkFailuresRef.current = 0;
       lastSttActivityRef.current = 0;
       const recorder = recorderRef.current;
       recorderRef.current = null;
@@ -547,15 +755,24 @@ export default function HostPage() {
     if (state === 'open') {
       // Resume streaming microphone audio unless the host paused intentionally.
       captureRef.current?.setPaused(pausedRef.current);
+      chunkSttRef.current?.setPaused(pausedRef.current);
       if (clientSttRef.current) {
-        if (sttFallbackActiveRef.current) {
-          // Relay-side transcription already owns this microphone stream.
+        if (wsRelayFallbackRef.current) {
+          // Relay-side streaming transcription already owns this microphone stream.
           stopBrowserStt();
+          stopChunkStt();
           const pending = pendingSttErrorRef.current;
           pendingSttErrorRef.current = null;
           if (pending) socket.sendJson({ type: 'browser-stt-error', code: pending });
+        } else if (chunkSttRef.current) {
+          // Chunked REST fallback is already uploading chunks; Web Speech stays off.
+          stopBrowserStt();
         } else if (pausedRef.current) {
           stopBrowserStt();
+        } else if (pendingChunkReasonRef.current) {
+          const reason = pendingChunkReasonRef.current;
+          pendingChunkReasonRef.current = null;
+          if (!startChunkStt(reason)) startRelayWsFallback(reason);
         } else {
           ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
         }
@@ -563,6 +780,8 @@ export default function HostPage() {
       if (endingRef.current) finishSession('host-ended');
     } else if (state === 'connecting' || state === 'reconnecting') {
       captureRef.current?.setPaused(true);
+      chunkSttRef.current?.setPaused(true);
+      stopNoTranscriptWatchdog();
       // Keep browser speech recognition running across the initial connect and
       // reconnects: restarting it later from socket/timer callbacks runs outside
       // the tap's user activation, which mobile browsers silently reject.
@@ -594,10 +813,22 @@ export default function HostPage() {
         }
         if (ev.settings.speakerDialect) setSpeakerDialect(ev.settings.speakerDialect);
         if (ev.sttFallbackActive) {
-          sttFallbackActiveRef.current = true;
           pendingSttErrorRef.current = null;
-          stopBrowserStt();
-          setNotice(FALLBACK_SWITCH_NOTICE);
+          if (chunkSttRef.current) {
+            // Our own chunked fallback is what made the relay report active.
+            sttFallbackActiveRef.current = true;
+            stopBrowserStt();
+            setNotice(serverSttDirectRef.current ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+          } else {
+            sttFallbackActiveRef.current = true;
+            wsRelayFallbackRef.current = true;
+            wsPcmStreamRef.current = true;
+            pendingChunkReasonRef.current = null;
+            stopBrowserStt();
+            stopNoTranscriptWatchdog();
+            setNotice(FALLBACK_SWITCH_NOTICE);
+          }
+          pushSttDiag('relay', 'fallback-active', { detail: 'room-state' });
         }
         if (ev.clientStt) {
           if (!sttFallbackActiveRef.current && phaseRef.current === 'studio' && !pausedRef.current) {
@@ -614,9 +845,14 @@ export default function HostPage() {
         break;
       case 'stt-fallback':
         sttFallbackActiveRef.current = true;
+        wsRelayFallbackRef.current = true;
+        wsPcmStreamRef.current = true;
         pendingSttErrorRef.current = null;
+        pendingChunkReasonRef.current = null;
         stopBrowserStt();
-        setNotice(FALLBACK_SWITCH_NOTICE);
+        stopChunkStt();
+        setNotice(serverSttDirectRef.current ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+        pushSttDiag('relay', 'stt-fallback', { code: ev.reason });
         break;
       case 'caption':
         if (!transcriptRef.current.has(ev.id)) transcriptRef.current.set(ev.id, ev);
@@ -648,6 +884,7 @@ export default function HostPage() {
         finishSession(ev.reason);
         break;
       case 'error':
+        pushSttDiag('relay', 'error', { code: ev.code });
         if (ev.code === 'replaced') {
           finishSession('replaced');
         } else if (ev.code === 'pipeline_unavailable') {
@@ -686,7 +923,7 @@ export default function HostPage() {
   // ---------------------------------------------------------------- actions
 
   async function handleStart(): Promise<void> {
-    if (phaseRef.current === 'starting') return;
+    if (phaseRef.current === 'starting' || !cfgLoaded) return;
     setStartError(null);
     setAuthNotice(null);
 
@@ -710,24 +947,42 @@ export default function HostPage() {
     endingRef.current = false;
     setEnding(false);
     setNotice(null);
+    setSttDiagnostics([]);
+    setSttDiagOpen(false);
     clientSttRef.current = useBrowserStt;
     sttFallbackActiveRef.current = false;
+    serverSttDirectRef.current = false;
+    wsRelayFallbackRef.current = false;
+    wsPcmStreamRef.current = false;
     pendingSttErrorRef.current = null;
+    pendingChunkReasonRef.current = null;
+    chunkFailuresRef.current = 0;
     lastSttActivityRef.current = 0;
+    const useServerSttDirect =
+      useBrowserStt && fallbackAvailable && shouldUseServerSttFirst();
     transcriptRef.current = new Map();
     startedAtRef.current = 0;
 
     // 1) Microphone first, while still inside the tap's user activation (audio unlock).
     const capture = new MicCapture({
       onFrame: (pcm) => {
-        // Browser STT rooms only stream audio when the relay can fall back to
-        // server-side transcription; otherwise Web Speech alone carries speech.
-        if (
-          !clientSttRef.current ||
-          sttFallbackAvailableRef.current ||
-          sttFallbackActiveRef.current
-        ) {
+        // Server-STT rooms stream straight to the pipeline. Browser-STT rooms
+        // stream PCM only when using the relay's streaming fallback; the chunked
+        // REST fallback uploads short MediaRecorder chunks instead.
+        if (!clientSttRef.current || wsPcmStreamRef.current) {
           relaySocketRef.current?.sendBinary(pcm);
+        }
+        // Desktop Web Speech watchdog: audible speech with no transcript for 4 s
+        // triggers the automatic server fallback.
+        if (
+          clientSttRef.current &&
+          !sttFallbackActiveRef.current &&
+          !pausedRef.current &&
+          sttRef.current &&
+          noTranscriptTimerRef.current === null &&
+          isAudiblePcm(pcm)
+        ) {
+          armNoTranscriptWatchdog();
         }
       },
       onLevel: (db) => {
@@ -761,16 +1016,33 @@ export default function HostPage() {
     }
 
     // Start browser speech recognition inside the tap's user activation when configured.
+    const chunkStream = capture.getMediaStream();
+    const canChunkStt =
+      useBrowserStt && fallbackAvailable && chunkStream !== null && ChunkSttFallback.isSupported();
     if (useBrowserStt) {
-      if (!BrowserStt.isSupported()) {
-        // Relay-side transcription handles this session once the socket opens.
+      if (!BrowserStt.isSupported() || useServerSttDirect) {
         sttFallbackActiveRef.current = true;
-        pendingSttErrorRef.current = 'unsupported';
-        setNotice(FALLBACK_SWITCH_NOTICE);
+        serverSttDirectRef.current = useServerSttDirect;
+        if (canChunkStt) {
+          // Chunked REST fallback starts once the session/host token exist.
+          pendingChunkReasonRef.current = useServerSttDirect ? 'mobile' : 'unsupported';
+          wsPcmStreamRef.current = false;
+          setNotice(useServerSttDirect ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+        } else if (fallbackAvailable) {
+          // Relay streaming fallback handles this session once the socket opens.
+          wsRelayFallbackRef.current = true;
+          wsPcmStreamRef.current = true;
+          pendingSttErrorRef.current = useServerSttDirect ? 'android' : 'unsupported';
+          setNotice(useServerSttDirect ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+        }
       } else {
+        // Desktop Web Speech fast path; only stream PCM when a chunked REST
+        // fallback is unavailable and the relay streaming fallback may take over.
+        wsPcmStreamRef.current = fallbackAvailable && !canChunkStt;
         ensureBrowserStt(sourceLang, speakerDialect)?.start();
       }
     } else {
+      wsPcmStreamRef.current = true;
       stopBrowserStt();
     }
 
@@ -862,6 +1134,12 @@ export default function HostPage() {
     endingRef.current = false;
     updatePhase('studio');
 
+    const pendingChunkReason = pendingChunkReasonRef.current;
+    if (pendingChunkReason) {
+      pendingChunkReasonRef.current = null;
+      if (!startChunkStt(pendingChunkReason)) startRelayWsFallback(pendingChunkReason);
+    }
+
     // 4) Mirror metadata to Firestore (best effort; never blocks the session).
     const fb = firebaseRef.current;
     if (fb && actingUser) {
@@ -942,6 +1220,7 @@ export default function HostPage() {
     setSettings(next);
     const spokenDialect = next.speakerDialect ?? speakerDialect;
     if (clientSttRef.current && !sttFallbackActiveRef.current) {
+      stopNoTranscriptWatchdog();
       ensureBrowserStt(next.sourceLang, spokenDialect)?.setLanguage(
         recognitionLangForSource(next.sourceLang, spokenDialect),
       );
@@ -969,11 +1248,12 @@ export default function HostPage() {
     setPaused(next);
     // While offline the capture stays paused; it resumes when the socket reopens.
     captureRef.current?.setPaused(next || relay.state !== 'open');
+    chunkSttRef.current?.setPaused(next || relay.state !== 'open');
     if (next) recorderRef.current?.pause();
     else recorderRef.current?.resume();
     if (clientSttRef.current) {
-      if (next || sttFallbackActiveRef.current) stopBrowserStt();
-      else if (relay.state === 'open') {
+      if (next) stopBrowserStt();
+      else if (!sttFallbackActiveRef.current && relay.state === 'open') {
         ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
       }
     }
@@ -1017,8 +1297,15 @@ export default function HostPage() {
     setStartError(null);
     setAuthNotice(null);
     sttFallbackActiveRef.current = false;
+    serverSttDirectRef.current = false;
+    wsRelayFallbackRef.current = false;
+    wsPcmStreamRef.current = false;
     pendingSttErrorRef.current = null;
+    pendingChunkReasonRef.current = null;
+    chunkFailuresRef.current = 0;
     lastSttActivityRef.current = 0;
+    setSttDiagnostics([]);
+    setSttDiagOpen(false);
     updatePhase('setup');
   }
 
@@ -1250,7 +1537,7 @@ export default function HostPage() {
               type="button"
               className="btn btn-primary btn-lg btn-block"
               onClick={() => void handleStart()}
-              disabled={starting || authRequiredButMissing}
+              disabled={starting || authRequiredButMissing || !cfgLoaded}
             >
               {starting ? (
                 <>
@@ -1701,6 +1988,48 @@ export default function HostPage() {
                 دايك.
               </p>
             </div>
+
+            <details
+              className="focus-card stt-diag"
+              open={sttDiagOpen}
+              onToggle={(e) => setSttDiagOpen(e.currentTarget.open)}
+            >
+              <summary>
+                <IconMic size={15} />
+                <span>تشخيص التعرّف على الكلام</span>
+              </summary>
+              <p className="field-hint">
+                آخر أحداث التعرّف على الكلام ورموز أخطاء المتصفح والخادم كما وصلت للتطبيق (دون تسجيل أي
+                نصوص أو صوت).
+              </p>
+              {sttDiagnostics.length === 0 ? (
+                <p className="field-hint">لا توجد أحداث بعد.</p>
+              ) : (
+                <ol className="stt-diag-list">
+                  {sttDiagnostics.map((entry) => (
+                    <li key={entry.id} className="stt-diag-item">
+                      <span className="stt-diag-time" dir="ltr">
+                        {formatDiagTime(entry.at)}
+                      </span>
+                      <span className="stt-diag-source">{STT_DIAG_SOURCE_LABELS[entry.source]}</span>
+                      <code className="stt-diag-type" dir="ltr">
+                        {entry.type}
+                      </code>
+                      {entry.code ? (
+                        <code className="stt-diag-code" dir="ltr">
+                          {entry.code}
+                        </code>
+                      ) : null}
+                      {entry.detail ? (
+                        <span className="stt-diag-detail" dir="ltr">
+                          {entry.detail}
+                        </span>
+                      ) : null}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </details>
 
             <details className="focus-card">
               <summary>
