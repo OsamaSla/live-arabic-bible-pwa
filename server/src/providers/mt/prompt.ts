@@ -54,7 +54,7 @@ const BIBLE_POLICY = [
   '- Name Bible books, people and places as in Van Dyke: e.g. John → يوحنا, Matthew → متى, Mark → مرقس, Luke → لوقا, Acts → أعمال الرسل, Romans → رومية, 1 Corinthians → كورنثوس الأولى, Ephesians → أفسس, Hebrews → العبرانيين, Revelation → الرؤيا, Psalms → مزمور, Genesis → التكوين, Isaiah → إشعياء; Jesus → يسوع, Christ → المسيح, the Lord → الرب, the Holy Spirit → الروح القدس, God → الله.',
   '- When a Bible book is named in German or French (e.g. Johannes, Römer, Matthäus, Jean, Romains, Psaumes, Ésaïe) or Hebrew (e.g. יוחנן, תהלים, ישעיהו, הרומים), use the Arabic Van Dyke book name.',
   '- Prefer Van Dyke biblical vocabulary: النعمة (grace), التوبة (repentance), الإيمان (faith), الخلاص (salvation), الإنجيل (gospel), التلاميذ (disciples), الكنيسة (church), التسبيح (praise), الصلاة (prayer), الحياة الأبدية (eternal life), الخطية (sin), الغفران (forgiveness).',
-  '- Keep references accurate: John 3:16 → يوحنا ٣:١٦ (Western digits such as يوحنا 3:16 are also acceptable).',
+  '- Keep references accurate and formatted for right-to-left reading: chapter number, then a space, then a colon, then the verse number (e.g. John 3:16 → يوحنا ٣ :١٦). Western digits are also acceptable (يوحنا 3 :16). Never put the verse number before the chapter (no ١٦:٣).',
   '- NEVER add Bible verses the speaker did not actually say or quote. If only a reference is mentioned, translate only the mention.',
 ].join('\n');
 
@@ -72,7 +72,7 @@ const ARABIC_OUTPUT_RULES = [
 const TARGET_STYLE: Record<Exclude<TargetLang, 'ar'>, string> = {
   en: 'Use natural, clear contemporary English suitable for live captions. Avoid archaic grammar except inside well-known direct quotations.',
   de: 'Use natural, clear contemporary German (standard Hochdeutsch) suitable for live captions.',
-  he: 'Use natural, clear contemporary Hebrew suitable for live captions. Direct Scripture quotations may follow a standard Hebrew translation.',
+  he: 'Use natural, clear contemporary Hebrew suitable for live captions. Direct Scripture quotations may follow a standard Hebrew translation. Write verse references with a space after the chapter number (e.g. יוחנן 3 :16) so they read correctly right-to-left.',
 };
 
 /**

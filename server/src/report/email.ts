@@ -46,6 +46,23 @@ export function reportAudioFileName(code: string, mimeType: string): string {
   return `session-${code}.${audioExtensionForMime(mimeType)}`;
 }
 
+const VERSE_REF = /([٠-٩0-9]+)\s*[:：]\s*([٠-٩0-9]+)/g;
+const AR_DIGIT = /[٠-٩]/;
+
+/**
+ * Formats chapter:verse references for the text direction. In RTL text the
+ * bidi algorithm would otherwise display "٣:١٦" so an Arabic reader sees the
+ * verse number first (16:3); one space after the chapter number fixes it:
+ * يوحنا ٣ :١٦ reads chapter 3, verse 16 right-to-left.
+ */
+export function formatVerseRefs(text: string, rtl: boolean): string {
+  return text.replace(VERSE_REF, (_match, chapter: string, verse: string) =>
+    rtl || AR_DIGIT.test(chapter) || AR_DIGIT.test(verse)
+      ? `${chapter} :${verse}`
+      : `${chapter}:${verse}`,
+  );
+}
+
 /** "osama.sla@gmail.com" → "os***@gmail.com" (safe to show in the UI). */
 export function maskEmail(email: string): string {
   const at = email.indexOf('@');
@@ -136,8 +153,8 @@ export function buildReportEmail(report: PreparedReport): ReportEmailContent {
     const offset = formatOffset(caption.ts - report.startedAt);
     const lang = captionLangLabel(caption, report.settings);
     textParts.push(`[${offset}]${lang ? ` (${lang})` : ''}`);
-    textParts.push(caption.source);
-    textParts.push(caption.arabic);
+    textParts.push(formatVerseRefs(caption.source, false));
+    textParts.push(formatVerseRefs(caption.arabic, true));
     textParts.push('');
   }
 
@@ -153,8 +170,8 @@ export function buildReportEmail(report: PreparedReport): ReportEmailContent {
       const lang = captionLangLabel(caption, report.settings);
       return `<div style="margin:0 0 14px;padding:12px 14px;border:1px solid #dbe4f0;border-radius:12px;background:#f8fafc">
   <div style="font-size:12px;color:#64748b;margin-bottom:4px">${escapeHtml(offset)}${lang ? ` · ${escapeHtml(lang)}` : ''}</div>
-  <div dir="ltr" style="text-align:left;font-size:14px;color:#475569;line-height:1.7;margin-bottom:6px">${escapeHtml(caption.source)}</div>
-  <div dir="rtl" style="text-align:right;font-size:18px;color:#0f172a;line-height:1.9">${escapeHtml(caption.arabic)}</div>
+  <div dir="ltr" style="text-align:left;font-size:14px;color:#475569;line-height:1.7;margin-bottom:6px">${escapeHtml(formatVerseRefs(caption.source, false))}</div>
+  <div dir="rtl" style="text-align:right;font-size:18px;color:#0f172a;line-height:1.9">${escapeHtml(formatVerseRefs(caption.arabic, true))}</div>
 </div>`;
     })
     .join('');
