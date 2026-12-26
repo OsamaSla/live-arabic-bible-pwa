@@ -1,6 +1,18 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SOURCE_LANGS, TARGET_DIALECTS } from '@assembly/shared';
 import { RoomCodeForm } from '../components/RoomCodeForm';
+import { LanguageSwitcher } from '../components/LanguageSwitcher';
+import {
+  LANDING_STRINGS,
+  MODE_TEXTS,
+  detectUiLang,
+  dialectLabelFor,
+  persistUiLang,
+  sourceLangLabelFor,
+  uiLangDir,
+  type UiLang,
+} from '../lib/i18n';
 import {
   IconAudioLines,
   IconBook,
@@ -12,50 +24,61 @@ import {
   LogoMark,
 } from '../components/icons';
 
-const STEPS: ReadonlyArray<{ n: string; title: string; body: string }> = [
-  {
-    n: '١',
-    title: 'المحاضر يفتح جلسة',
-    body: 'يختار لغة المتحدث واللهجة العربية، ثم يسمح للميكروفون. يظهر له رمز الجلسة ورمز QR فورًا.',
-  },
-  {
-    n: '٢',
-    title: 'المستمعون ينضمّون بالرمز',
-    body: 'يمسح المستمع رمز QR بكاميرا هاتفه أو يُدخل الرمز المكوّن من ستة أحرف، ويختار طريقة المتابعة.',
-  },
-  {
-    n: '٣',
-    title: 'الترجمة تصل نصًّا وصوتًا',
-    body: 'تتحوّل كل جملة إلى ترجمة عربية تظهر على الشاشة، مع صوت عربي مُخلَّق لمن أراد الاستماع.',
-  },
-];
-
-const LANGS = SOURCE_LANGS.filter((l) => l.code !== 'auto');
-
-/** / — landing page: explains the experience and routes to host/listener flows. */
+/** / — landing page: explains the experience and routes to host/listener flows (localized ar/en/de/he). */
 export default function LandingPage() {
+  const [uiLang, setUiLang] = useState<UiLang>(detectUiLang);
+  const t = LANDING_STRINGS[uiLang];
+  const LANGS = SOURCE_LANGS.filter((l) => l.code !== 'auto');
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const prevLang = root.lang;
+    const prevDir = root.dir;
+    const prevTitle = document.title;
+    root.lang = uiLang;
+    root.dir = uiLangDir(uiLang);
+    document.title = `${t.brandName} — ${t.brandSub}`;
+    return () => {
+      root.lang = prevLang || 'ar';
+      root.dir = prevDir || 'rtl';
+      document.title = prevTitle;
+    };
+  }, [uiLang, t]);
+
+  function changeUiLang(next: UiLang): void {
+    setUiLang(next);
+    persistUiLang(next);
+  }
+
+  const steps = [
+    { n: t.stepNumbers[0], title: t.step1Title, body: t.step1Body },
+    { n: t.stepNumbers[1], title: t.step2Title, body: t.step2Body },
+    { n: t.stepNumbers[2], title: t.step3Title, body: t.step3Body },
+  ];
+
   return (
     <div className="page page-landing">
       <a className="skip-link" href="#main">
-        تخطَّ إلى المحتوى
+        {t.skipToContent}
       </a>
 
       <header className="topbar container">
-        <Link to="/" className="brand" aria-label="ترجمة مباشرة — الصفحة الرئيسية">
+        <Link to="/" className="brand" aria-label={t.brandName}>
           <LogoMark size={42} />
           <span className="brand-text">
-            <span className="brand-name">ترجمة مباشرة</span>
-            <span className="brand-sub">للتعليم الكتابي</span>
+            <span className="brand-name">{t.brandName}</span>
+            <span className="brand-sub">{t.brandSub}</span>
           </span>
         </Link>
-        <nav className="topnav" aria-label="التنقل الرئيسي">
+        <nav className="topnav" aria-label={t.navAria}>
+          <LanguageSwitcher value={uiLang} onChange={changeUiLang} label={t.uiLangLabel} />
           <Link to="/host" className="btn btn-ghost btn-sm">
             <IconMic size={16} />
-            <span>للمحاضر</span>
+            <span>{t.forHosts}</span>
           </Link>
           <Link to="/join" className="btn btn-secondary btn-sm">
             <IconHeadphones size={16} />
-            <span>للمستمع</span>
+            <span>{t.forListeners}</span>
           </Link>
         </nav>
       </header>
@@ -66,39 +89,37 @@ export default function LandingPage() {
           <div className="hero-copy">
             <span className="eyebrow">
               <IconSpark size={15} />
-              ترجمة فورية · نص وصوت
+              {t.heroEyebrow}
             </span>
             <h1 className="hero-title">
-              اسمع التعليم بلغته
-              <span className="hero-title-accent"> وتابع الترجمة العربية لحظة بلحظة</span>
+              {t.heroTitle}
+              <span className="hero-title-accent">{t.heroTitleAccent}</span>
             </h1>
-            <p className="hero-lead">
-              تطبيق ويب يعمل من المتصفح مباشرة: المحاضر يتحدّث بالإنجليزية أو الألمانية أو العبرية أو
-              الفرنسية، والمستمعون يقرؤون الترجمة العربية ويستمعون إليها صوتًا مُخلَّقًا — دون تثبيت أي
-              تطبيق.
-            </p>
+            <p className="hero-lead">{t.heroLead}</p>
             <div className="hero-actions">
               <Link to="/host" className="btn btn-primary btn-lg">
                 <IconMic size={20} />
-                ابدأ جلسة كمحاضر
+                {t.startHost}
               </Link>
               <Link to="/join" className="btn btn-secondary btn-lg">
                 <IconHeadphones size={20} />
-                انضم كمستمع
+                {t.joinListener}
               </Link>
             </div>
-            <ul className="hero-langs" aria-label="اللغات المدعومة للمتحدث">
+            <ul className="hero-langs" aria-label={t.heroLangsAria}>
               {LANGS.map((l) => (
                 <li key={l.code} className="chip">
-                  <span>{l.labelAr}</span>
-                  <span className="chip-en" dir="ltr">
-                    {l.labelEn}
-                  </span>
+                  <span>{sourceLangLabelFor(l.code, uiLang)}</span>
+                  {uiLang !== 'en' && uiLang !== 'de' ? (
+                    <span className="chip-en" dir="ltr">
+                      {l.labelEn}
+                    </span>
+                  ) : null}
                 </li>
               ))}
               <li className="chip chip-teal">
                 <IconSpark size={13} />
-                <span>اكتشاف تلقائي</span>
+                <span>{t.autoDetect}</span>
               </li>
             </ul>
           </div>
@@ -108,7 +129,7 @@ export default function LandingPage() {
               <div className="stage-top">
                 <span className="stage-live">
                   <span className="status-dot" />
-                  مباشر
+                  {t.stageLive}
                 </span>
                 <span className="stage-code" dir="ltr">
                   K7M2QX
@@ -122,7 +143,7 @@ export default function LandingPage() {
                   “For God so loved the world, that he gave his only begotten Son…”
                 </p>
                 <div className="stage-meta">
-                  <span>فان دايك · يوحنا ٣:١٦</span>
+                  <span>{t.stageMeta}</span>
                   <span className="stage-wave">
                     <i />
                     <i />
@@ -134,10 +155,10 @@ export default function LandingPage() {
               </div>
               <div className="stage-modes">
                 <span className="stage-mode is-on">
-                  <IconHeadphones size={14} /> صوت + نص
+                  <IconHeadphones size={14} /> {MODE_TEXTS[uiLang].audio_captions.short}
                 </span>
                 <span className="stage-mode">
-                  <IconCaptions size={14} /> نص فقط
+                  <IconCaptions size={14} /> {MODE_TEXTS[uiLang].captions_only.short}
                 </span>
               </div>
             </div>
@@ -146,60 +167,48 @@ export default function LandingPage() {
 
         <section className="section container" aria-labelledby="features-title">
           <header className="section-head">
-            <span className="eyebrow">لماذا «ترجمة مباشرة»؟</span>
-            <h2 id="features-title">مصمَّم لاجتماعات التعليم والوعظ</h2>
+            <span className="eyebrow">{t.featuresEyebrow}</span>
+            <h2 id="features-title">{t.featuresTitle}</h2>
           </header>
           <div className="feature-grid">
             <article className="card feature-card">
               <span className="feature-icon">
                 <IconAudioLines size={22} />
               </span>
-              <h3>تأخير منخفض أثناء الكلام</h3>
-              <p>
-                يُرسل صوت المحاضر على شكل مقاطع قصيرة عبر WebSocket، وتظهر الترجمة العربية بعد ثوانٍ
-                قليلة من نهاية كل جملة، مع الحفاظ على تزامن الصوت والنص.
-              </p>
+              <h3>{t.feature1Title}</h3>
+              <p>{t.feature1Body}</p>
             </article>
             <article className="card feature-card">
               <span className="feature-icon">
                 <IconBook size={22} />
               </span>
-              <h3>التزام بترجمة فان دايك</h3>
-              <p>
-                عند اقتباس آيات الكتاب المقدس تُقدَّم صياغة <strong>ترجمة فان دايك</strong> على أسلوب
-                اللهجة، وبقية الكلام يُترجم بأسلوب اللهجة التي يختارها المحاضر.
-              </p>
+              <h3>{t.feature2Title}</h3>
+              <p>{t.feature2Body}</p>
             </article>
             <article className="card feature-card">
               <span className="feature-icon">
                 <IconCaptions size={22} />
               </span>
-              <h3>ثلاثة أوضاع للمستمع</h3>
-              <p>
-                «صوت + نص»، «صوت فقط»، أو «نص فقط» — ويمكن للمستمع تبديل الوضع في أي لحظة دون مغادرة
-                الجلسة، مع تحكّم بحجم الخط.
-              </p>
+              <h3>{t.feature3Title}</h3>
+              <p>{t.feature3Body}</p>
             </article>
             <article className="card feature-card">
               <span className="feature-icon">
                 <IconShield size={22} />
               </span>
-              <h3>بثّ مباشر بلا تسجيل</h3>
-              <p>
-                الصوت والنصوص تمرّ عبر خادم البث فقط ولا تُخزَّن؛ وقاعدة البيانات تحتفظ ببيانات وصفية
-                للجلسة (الرمز، اللغة، اللهجة، الحالة) فحسب.
-              </p>
+              <h3>{t.feature4Title}</h3>
+              <p>{t.feature4Body}</p>
             </article>
           </div>
         </section>
 
         <section className="section container" aria-labelledby="steps-title">
           <header className="section-head">
-            <span className="eyebrow">كيف تعمل؟</span>
-            <h2 id="steps-title">ثلاث خطوات من الميكروفون إلى الأذن</h2>
+            <span className="eyebrow">{t.stepsEyebrow}</span>
+            <h2 id="steps-title">{t.stepsTitle}</h2>
           </header>
           <ol className="steps">
-            {STEPS.map((step) => (
+            {steps.map((step) => (
               <li key={step.n} className="card step-card">
                 <span className="step-num" aria-hidden="true">
                   {step.n}
@@ -218,27 +227,23 @@ export default function LandingPage() {
             <div className="join-strip-copy">
               <span className="eyebrow">
                 <IconHeadphones size={15} />
-                للمستمعين
+                {t.joinEyebrow}
               </span>
-              <h2 id="join-title">لديك رمز جلسة؟</h2>
-              <p>
-                أدخل الرمز المكوّن من ستة أحرف كما يظهر على شاشة المحاضر، أو انضم مباشرة عبر رابط
-                الدعوة أو رمز QR.
-              </p>
-              <div className="dialect-row" aria-label="اللهجات العربية المتاحة">
+              <h2 id="join-title">{t.joinTitle}</h2>
+              <p>{t.joinBody}</p>
+              <div className="dialect-row" aria-label={t.dialectsAria}>
                 {TARGET_DIALECTS.map((d) => (
                   <span key={d.id} className="chip chip-ghost">
-                    {d.labelAr}
+                    {dialectLabelFor(d.id, uiLang)}
                   </span>
                 ))}
               </div>
             </div>
             <div className="join-strip-form">
-              <RoomCodeForm />
-              <p className="field-hint">
-                لا حاجة إلى حساب للمستمعين، ولا إلى تثبيت تطبيق — التطبيق يعمل من المتصفح، ويمكن
-                إضافته إلى الشاشة الرئيسية كتطبيق ويب تقدّمي.
-              </p>
+              <RoomCodeForm
+                labels={{ label: t.codeFormLabel, button: t.codeFormButton, error: t.codeFormError }}
+              />
+              <p className="field-hint">{t.joinHint}</p>
             </div>
           </div>
         </section>
@@ -247,11 +252,9 @@ export default function LandingPage() {
       <footer className="footer container">
         <div className="footer-brand">
           <LogoMark size={30} />
-          <span>ترجمة مباشرة — للمحاضر والمستمع في اجتماعات التعليم الكتابي.</span>
+          <span>{t.footerBrand}</span>
         </div>
-        <p className="footer-note">
-          الترجمة الآلية قد تخطئ؛ راجع النص الأصلي عند الحاجة، وخاصة في الاقتباسات الكتابية.
-        </p>
+        <p className="footer-note">{t.footerNote}</p>
       </footer>
     </div>
   );

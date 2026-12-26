@@ -333,6 +333,28 @@ export function IconDownload(p: IconProps) {
   );
 }
 
+export function IconFullscreen(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M4 9V4h5" />
+      <path d="M20 9V4h-5" />
+      <path d="M4 15v5h5" />
+      <path d="M20 15v5h-5" />
+    </Icon>
+  );
+}
+
+export function IconFullscreenExit(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M9 4v5H4" />
+      <path d="M15 4v5h5" />
+      <path d="M9 20v-5H4" />
+      <path d="M15 20v-5h5" />
+    </Icon>
+  );
+}
+
 export function IconTextSize(p: IconProps) {
   return (
     <Icon {...p}>

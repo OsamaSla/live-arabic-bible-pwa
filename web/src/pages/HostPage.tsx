@@ -60,6 +60,8 @@ import {
   IconCheck,
   IconCopy,
   IconDownload,
+  IconFullscreen,
+  IconFullscreenExit,
   IconHeadphones,
   IconLink,
   IconMic,
@@ -239,10 +241,44 @@ export default function HostPage() {
   const [reportStatus, setReportStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const [reportMessage, setReportMessage] = useState<string | null>(null);
   const [emailedTo, setEmailedTo] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const canFullscreen =
+    typeof document !== 'undefined' &&
+    typeof document.documentElement.requestFullscreen === 'function';
 
   useEffect(() => {
     metaRef.current = { hostName, settings, listeners };
   }, [hostName, settings, listeners]);
+
+  // Track Fullscreen API state (focus mode button in the studio).
+  useEffect(() => {
+    const onChange = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+
+  // Warn before accidentally closing/refreshing an active studio tab.
+  useEffect(() => {
+    if (phase !== 'studio') return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [phase]);
+
+  // Mobile browsers can suspend the AudioContext while hidden; resume it on return.
+  useEffect(() => {
+    if (phase !== 'studio') return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void captureRef.current?.resumeContext();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [phase]);
 
   /** Creates (once) the host-side Web Speech recognition helper. */
   function ensureBrowserStt(source: SourceLang, dialect: TargetDialect): BrowserStt | null {
@@ -727,6 +763,14 @@ export default function HostPage() {
     recorderRef.current = null;
     setRecording(false);
     if (recorder) void recorder.stop();
+  }
+
+  function toggleFullscreen(): void {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+      return;
+    }
+    void document.documentElement.requestFullscreen?.().catch(() => undefined);
   }
 
   function handleToggleRecord(next: boolean): void {
@@ -1317,6 +1361,17 @@ export default function HostPage() {
               جارٍ التسجيل
             </span>
           ) : null}
+          {canFullscreen ? (
+            <button
+              type="button"
+              className="pill pill-button"
+              onClick={toggleFullscreen}
+              title="ملء الشاشة لتقليل التشتيت (وضع التركيز)"
+            >
+              {fullscreen ? <IconFullscreenExit size={14} /> : <IconFullscreen size={14} />}
+              {fullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -1506,6 +1561,37 @@ export default function HostPage() {
                 دايك.
               </p>
             </div>
+
+            <details className="focus-card">
+              <summary>
+                <IconShield size={15} />
+                <span>وضع التركيز للمحاضر</span>
+              </summary>
+              <p className="field-hint">
+                التطبيق لا يستطيع منع المكالمات أو الإشعارات نيابةً عنك؛ فعّل وضع التركيز من إعدادات
+                جهازك قبل بدء الجلسة:
+              </p>
+              <ul className="focus-list">
+                <li>شغّل «عدم الإزعاج» أو «التركيز» وأوقف الإشعارات والمكالمات قدر الإمكان.</li>
+                <li>
+                  افتح التطبيق في Chrome أو Edge مباشرة، لا من داخل واتساب أو فيسبوك أو إنستغرام
+                  (متصفحاتها المدمجة توقف الميكروفون والتعرّف على الكلام).
+                </li>
+                <li>
+                  ثبّت التطبيق على الشاشة الرئيسية (Add to Home Screen) وافتحه منه؛ يعمل كتطبيق مستقل.
+                </li>
+                <li>أبقِ الشاشة مضاءة (شعار «الشاشة تبقى مضاءة» أعلاه) ووصّل الجهاز بالشاحن.</li>
+                <li>
+                  أوقف «توفير الطاقة» إن أمكن؛ فبعض الهواتف توقف الميكروفون عند إطفاء الشاشة أو تبديل
+                  التطبيقات.
+                </li>
+                <li>
+                  استخدم Wi‑Fi ثابتًا وأغلق التطبيقات الثقيلة، واستعمل زر «ملء الشاشة» أعلاه لتقليل
+                  التشتيت.
+                </li>
+                <li>أبقِ «تسجيل صوت الجلسة» مفعّلًا كنسخة احتياطية إن انقطعت الجلسة.</li>
+              </ul>
+            </details>
           </section>
         </div>
       </main>

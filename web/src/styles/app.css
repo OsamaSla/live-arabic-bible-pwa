@@ -2749,3 +2749,123 @@ strong {
   background: var(--surface);
   color: var(--text);
 }
+
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--teal-soft);
+  cursor: pointer;
+}
+
+.lang-switch svg {
+  flex: none;
+  display: block;
+}
+
+.lang-switch .lang-select {
+  border: 0;
+  background: transparent;
+  padding-inline: 4px 10px;
+  color: var(--text-soft);
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lang-switch .lang-select:hover {
+  border-color: transparent;
+}
+
+.lang-switch:hover {
+  border-color: var(--border-strong);
+}
+
+.lang-switch:focus-within {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.pill-button {
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--surface-2);
+  color: var(--text-soft);
+}
+
+.pill-button:hover {
+  border-color: var(--border-strong);
+  color: var(--teal-soft);
+}
+
+.pill-button:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.focus-card {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  color: var(--text-soft);
+}
+
+.focus-card summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--amber-soft);
+  list-style: none;
+}
+
+.focus-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.focus-card[open] summary {
+  margin-bottom: 8px;
+}
+
+.focus-list {
+  margin: 8px 0 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.85rem;
+  line-height: 1.8;
+  color: var(--text-soft);
+}
+
+@media (max-width: 600px) {
+  .page-landing .topbar,
+  .page-join .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .page-landing .brand,
+  .page-join .brand {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .page-landing .brand-text,
+  .page-join .brand-text {
+    white-space: nowrap;
+  }
+
+  .page-landing .topnav {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}

@@ -96,6 +96,25 @@ export class MicCapture {
     return this.stream;
   }
 
+  /**
+   * Resumes the AudioContext after mobile browsers suspend it while the tab is
+   * hidden. Safe to call on every visibilitychange; no-op when paused/stopped.
+   */
+  async resumeContext(): Promise<void> {
+    if (!this.active) return;
+    const ctx = this.ctx;
+    if (ctx && ctx.state === 'suspended') {
+      try {
+        await ctx.resume();
+      } catch {
+        // ignore
+      }
+    }
+    if (!this.paused && !this.inputConnected) {
+      this.connectInput();
+    }
+  }
+
   /** Requests the microphone and starts processing. Call directly from a tap (audio unlock). */
   async start(): Promise<void> {
     if (this.active) return;

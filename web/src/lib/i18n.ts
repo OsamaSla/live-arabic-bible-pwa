@@ -7,11 +7,29 @@ import {
   type TargetDialect,
   type TargetLang,
 } from '@assembly/shared';
-import { toArabicDigits } from './format';
+import { readStored, toArabicDigits, writeStored } from './format';
 
 /** Languages the listener UI can be displayed in. */
 export type UiLang = 'ar' | 'en' | 'de' | 'he';
 export const UI_LANGS: readonly UiLang[] = ['ar', 'en', 'de', 'he'];
+export const LS_UI_LANG = 'lat.listenerUiLang';
+
+/**
+ * Initial UI language: stored preference first, then the browser language when
+ * it is one of the four supported languages, else Arabic.
+ */
+export function detectUiLang(): UiLang {
+  const stored = readStored(LS_UI_LANG);
+  if (stored && (UI_LANGS as readonly string[]).includes(stored)) return stored as UiLang;
+  const nav = typeof navigator !== 'undefined' && typeof navigator.language === 'string' ? navigator.language : '';
+  const prefix = nav.split('-')[0]?.toLowerCase() ?? '';
+  if (prefix === 'ar' || prefix === 'en' || prefix === 'de' || prefix === 'he') return prefix;
+  return 'ar';
+}
+
+export function persistUiLang(lang: UiLang): void {
+  writeStored(LS_UI_LANG, lang);
+}
 
 export function uiLangDir(lang: UiLang): 'rtl' | 'ltr' {
   return lang === 'ar' || lang === 'he' ? 'rtl' : 'ltr';
@@ -617,6 +635,290 @@ export const LISTENER_STRINGS: Record<UiLang, ListenerStrings> = {
   en: EN,
   de: DE,
   he: HE,
+};
+
+export interface LandingStrings {
+  brandName: string;
+  uiLangLabel: string;
+  codeFormLabel: string;
+  codeFormButton: string;
+  codeFormError: string;
+  skipToContent: string;
+  brandSub: string;
+  navAria: string;
+  forHosts: string;
+  forListeners: string;
+  heroEyebrow: string;
+  heroTitle: string;
+  heroTitleAccent: string;
+  heroLead: string;
+  startHost: string;
+  joinListener: string;
+  heroLangsAria: string;
+  autoDetect: string;
+  stageLive: string;
+  stageMeta: string;
+  featuresEyebrow: string;
+  featuresTitle: string;
+  feature1Title: string;
+  feature1Body: string;
+  feature2Title: string;
+  feature2Body: string;
+  feature3Title: string;
+  feature3Body: string;
+  feature4Title: string;
+  feature4Body: string;
+  stepsEyebrow: string;
+  stepsTitle: string;
+  stepNumbers: [string, string, string];
+  step1Title: string;
+  step1Body: string;
+  step2Title: string;
+  step2Body: string;
+  step3Title: string;
+  step3Body: string;
+  joinEyebrow: string;
+  joinTitle: string;
+  joinBody: string;
+  dialectsAria: string;
+  joinHint: string;
+  footerBrand: string;
+  footerNote: string;
+}
+
+const LANDING_AR: LandingStrings = {
+  brandName: 'ترجمة مباشرة',
+  uiLangLabel: 'لغة الواجهة',
+  codeFormLabel: 'أو أدخل رمز الجلسة',
+  codeFormButton: 'انضم',
+  codeFormError: 'رمز الجلسة ستة أحرف أو أرقام (بدون 0 أو 1 أو O أو I أو L).',
+  skipToContent: 'تخطَّ إلى المحتوى',
+  brandSub: 'للتعليم الكتابي',
+  navAria: 'التنقل الرئيسي',
+  forHosts: 'للمحاضر',
+  forListeners: 'للمستمع',
+  heroEyebrow: 'ترجمة فورية · نص وصوت',
+  heroTitle: 'اسمع التعليم بلغتك',
+  heroTitleAccent: ' وتابع الترجمة لحظة بلحظة',
+  heroLead:
+    'تطبيق ويب يعمل من المتصفح مباشرة: المحاضر يتحدّث بالعربية أو الإنجليزية أو الألمانية أو العبرية أو الفرنسية، وكل مستمع يختار لغة الترجمة التي يريدها — العربية أو الإنجليزية أو الألمانية أو العبرية — نصًّا وصوتًا، دون تثبيت أي تطبيق.',
+  startHost: 'ابدأ جلسة كمحاضر',
+  joinListener: 'انضم كمستمع',
+  heroLangsAria: 'اللغات المدعومة للمتحدث',
+  autoDetect: 'اكتشاف تلقائي',
+  stageLive: 'مباشر',
+  stageMeta: 'فان دايك · يوحنا ٣:١٦',
+  featuresEyebrow: 'لماذا «ترجمة مباشرة»؟',
+  featuresTitle: 'مصمَّم لاجتماعات التعليم والوعظ',
+  feature1Title: 'تأخير منخفض أثناء الكلام',
+  feature1Body:
+    'تُنقل كل جملة فور انتهاء المحاضر منها، فتظهر الترجمة بلغة المستمع بعد ثوانٍ قليلة، مع صوت مُخلَّق لمن أراد الاستماع.',
+  feature2Title: 'فان دايك للعربية وترجمة طبيعية للغات الأخرى',
+  feature2Body:
+    'عند الترجمة إلى العربية تُقدَّم صياغة ترجمة فان دايك للآيات الكتابية، وعند اختيار الإنجليزية أو الألمانية أو العبرية تُترجم الآيات بأسلوب كتابي واضح في اللغة المختارة.',
+  feature3Title: 'ثلاثة أوضاع ولغة يختارها المستمع',
+  feature3Body:
+    '«صوت + نص»، «صوت فقط»، أو «نص فقط» — مع إمكانية تبديل الوضع ولغة الترجمة في أي لحظة، وتغيير لغة الواجهة نفسها بين العربية والإنجليزية والألمانية والعبرية.',
+  feature4Title: 'حفظ الجلسة اختياري وعلى جهاز المحاضر',
+  feature4Body:
+    'يمكن للمحاضر تفعيل تسجيل صوت الجلسة على جهازه فقط، ثم تنزيل النص والتسجيل أو إرسالهما إلى بريده عند الانتهاء. لا يُرسَل شيء تلقائيًا ولا يُخزَّن الصوت على الخادم.',
+  stepsEyebrow: 'كيف تعمل؟',
+  stepsTitle: 'ثلاث خطوات من الميكروفون إلى الأذن',
+  stepNumbers: ['١', '٢', '٣'],
+  step1Title: 'المحاضر يفتح جلسة',
+  step1Body:
+    'يختار لغة المتحدث (ومنها العربية) واللهجة، ثم يسمح للميكروفون. يظهر له رمز الجلسة ورمز QR فورًا.',
+  step2Title: 'المستمعون ينضمّون بالرمز',
+  step2Body:
+    'يمسح المستمع رمز QR بهاتفه أو يُدخل الرمز المكوّن من ستة أحرف، ثم يختار لغة الترجمة ولغة الواجهة وطريقة المتابعة.',
+  step3Title: 'الترجمة تصل نصًّا وصوتًا',
+  step3Body:
+    'تظهر الترجمة على الشاشة وتُقرأ صوتيًا بلغة المستمع المختارة، ويمكن للمحاضر حفظ النص والتسجيل عند انتهاء الجلسة.',
+  joinEyebrow: 'للمستمعين',
+  joinTitle: 'لديك رمز جلسة؟',
+  joinBody:
+    'أدخل الرمز المكوّن من ستة أحرف كما يظهر على شاشة المحاضر، أو انضم مباشرة عبر رابط الدعوة أو رمز QR، ثم اختر لغتك.',
+  dialectsAria: 'اللهجات العربية المتاحة للترجمة',
+  joinHint: 'لا حاجة إلى حساب للمستمعين، ولا إلى تثبيت تطبيق — التطبيق يعمل من المتصفح، ويمكن إضافته إلى الشاشة الرئيسية.',
+  footerBrand: 'ترجمة مباشرة — للمحاضر والمستمع في اجتماعات التعليم الكتابي.',
+  footerNote: 'الترجمة الآلية قد تخطئ؛ راجع النص الأصلي عند الحاجة، وخاصة في الاقتباسات الكتابية.',
+};
+
+const LANDING_EN: LandingStrings = {
+  brandName: 'Live Translation',
+  uiLangLabel: 'Interface language',
+  codeFormLabel: 'Or enter the session code',
+  codeFormButton: 'Join',
+  codeFormError: 'Session codes are 6 letters or digits (no 0, 1, O, I or L).',
+  skipToContent: 'Skip to content',
+  brandSub: 'For Bible teaching',
+  navAria: 'Main navigation',
+  forHosts: 'For speakers',
+  forListeners: 'For listeners',
+  heroEyebrow: 'Live translation · text & audio',
+  heroTitle: 'Hear the teaching in your language',
+  heroTitleAccent: ' and follow the translation live',
+  heroLead:
+    'A web app that runs straight in the browser: the speaker talks in Arabic, English, German, Hebrew or French, and every listener picks the translation language they want — Arabic, English, German or Hebrew — as captions and audio, with no app to install.',
+  startHost: 'Start a session as speaker',
+  joinListener: 'Join as listener',
+  heroLangsAria: 'Speaker languages supported',
+  autoDetect: 'Auto-detect',
+  stageLive: 'Live',
+  stageMeta: 'Van Dyke · John 3:16',
+  featuresEyebrow: 'Why Live Translation?',
+  featuresTitle: 'Built for teaching and preaching meetings',
+  feature1Title: 'Low latency while speaking',
+  feature1Body:
+    'Each sentence is translated as soon as the speaker finishes it, so the listener sees it in their language within seconds — with synthesized audio for those who want to listen.',
+  feature2Title: 'Van Dyke for Arabic, natural translations for other languages',
+  feature2Body:
+    'Arabic translations follow the Van Dyke wording for Scripture quotations; English, German and Hebrew targets use clear, natural Bible translation in the chosen language.',
+  feature3Title: 'Three listening modes and a language each listener chooses',
+  feature3Body:
+    'Audio + captions, Audio only, or Text only — switch mode and translation language at any time, and change the interface language itself between Arabic, English, German and Hebrew.',
+  feature4Title: 'Optional session saving on the speaker’s device',
+  feature4Body:
+    'The speaker can record the session audio locally on their own device, then download the transcript and recording or email them at the end. Nothing is uploaded automatically and no audio is stored on the server.',
+  stepsEyebrow: 'How it works',
+  stepsTitle: 'Three steps from microphone to ear',
+  stepNumbers: ['1', '2', '3'],
+  step1Title: 'The speaker opens a session',
+  step1Body:
+    'Pick the speaker language (including Arabic) and dialect, then allow the microphone. The session code and QR appear immediately.',
+  step2Title: 'Listeners join with the code',
+  step2Body:
+    'Scan the QR code on a phone or type the 6-character code, then choose the translation language, interface language and listening mode.',
+  step3Title: 'Translation arrives as text and audio',
+  step3Body:
+    'Captions appear on screen and are spoken in the listener’s chosen language. The speaker can save the transcript and recording when the session ends.',
+  joinEyebrow: 'For listeners',
+  joinTitle: 'Have a session code?',
+  joinBody:
+    'Enter the 6-character code shown on the speaker’s screen, or join directly via the invite link or QR code, then choose your language.',
+  dialectsAria: 'Arabic dialects available for translation',
+  joinHint: 'No listener account and no app install needed — it runs in the browser and can be added to your home screen.',
+  footerBrand: 'Live Translation — for speakers and listeners in Bible teaching meetings.',
+  footerNote: 'Automated translation can make mistakes; check the original text when needed, especially for Scripture quotations.',
+};
+
+const LANDING_DE: LandingStrings = {
+  brandName: 'Live-Übersetzung',
+  uiLangLabel: 'Sprache der Oberfläche',
+  codeFormLabel: 'Oder Sitzungscode eingeben',
+  codeFormButton: 'Beitreten',
+  codeFormError: 'Sitzungscodes bestehen aus 6 Buchstaben oder Ziffern (ohne 0, 1, O, I oder L).',
+  skipToContent: 'Zum Inhalt springen',
+  brandSub: 'Für Bibelunterricht',
+  navAria: 'Hauptnavigation',
+  forHosts: 'Für Referenten',
+  forListeners: 'Für Zuhörer',
+  heroEyebrow: 'Live-Übersetzung · Text & Ton',
+  heroTitle: 'Höre die Predigt in deiner Sprache',
+  heroTitleAccent: ' und folge der Übersetzung live',
+  heroLead:
+    'Eine Web-App, die direkt im Browser läuft: Der Referent spricht Arabisch, Englisch, Deutsch, Hebräisch oder Französisch, und jeder Zuhörer wählt seine Übersetzungssprache — Arabisch, Englisch, Deutsch oder Hebräisch — als Text und Ton, ohne App-Installation.',
+  startHost: 'Sitzung als Referent starten',
+  joinListener: 'Als Zuhörer beitreten',
+  heroLangsAria: 'Unterstützte Sprachen des Referenten',
+  autoDetect: 'Automatisch',
+  stageLive: 'Live',
+  stageMeta: 'Van Dyke · Johannes 3,16',
+  featuresEyebrow: 'Warum Live-Übersetzung?',
+  featuresTitle: 'Gemacht für Lehr- und Predigtveranstaltungen',
+  feature1Title: 'Geringe Verzögerung beim Sprechen',
+  feature1Body:
+    'Jeder Satz wird übersetzt, sobald der Referent ihn beendet hat – die Übersetzung erscheint innerhalb von Sekunden in der Sprache des Zuhörers, auf Wunsch mit Sprachausgabe.',
+  feature2Title: 'Van Dyke für Arabisch, natürliche Übersetzungen für andere Sprachen',
+  feature2Body:
+    'Arabische Übersetzungen folgen bei Bibelzitaten dem Wortlaut der Van-Dyke-Übersetzung; für Englisch, Deutsch und Hebräisch werden Bibelstellen klar und natürlich in der gewählten Sprache wiedergegeben.',
+  feature3Title: 'Drei Modi und eine Sprache, die jeder Zuhörer wählt',
+  feature3Body:
+    'Ton + Untertitel, Nur Ton oder Nur Text – Modus und Übersetzungssprache lassen sich jederzeit wechseln, ebenso die Oberflächensprache zwischen Arabisch, Englisch, Deutsch und Hebräisch.',
+  feature4Title: 'Optionale Sitzungsspeicherung auf dem Gerät des Referenten',
+  feature4Body:
+    'Der Referent kann den Sitzungston lokal auf dem eigenen Gerät aufnehmen und am Ende Text und Aufnahme herunterladen oder per E-Mail senden. Nichts wird automatisch hochgeladen, und auf dem Server wird kein Ton gespeichert.',
+  stepsEyebrow: 'So funktioniert es',
+  stepsTitle: 'Drei Schritte vom Mikrofon zum Ohr',
+  stepNumbers: ['1', '2', '3'],
+  step1Title: 'Der Referent startet eine Sitzung',
+  step1Body:
+    'Sprache des Referenten (auch Arabisch) und Dialekt wählen, dann das Mikrofon erlauben. Sitzungscode und QR-Code erscheinen sofort.',
+  step2Title: 'Zuhörer treten mit dem Code bei',
+  step2Body:
+    'QR-Code mit dem Handy scannen oder den 6-stelligen Code eingeben, dann Übersetzungssprache, Oberflächensprache und Modus wählen.',
+  step3Title: 'Die Übersetzung kommt als Text und Ton',
+  step3Body:
+    'Die Übersetzung erscheint auf dem Bildschirm und wird in der gewählten Sprache vorgelesen. Am Ende kann der Referent Text und Aufnahme speichern.',
+  joinEyebrow: 'Für Zuhörer',
+  joinTitle: 'Du hast einen Sitzungscode?',
+  joinBody:
+    'Gib den 6-stelligen Code ein, der auf dem Bildschirm des Referenten steht, oder tritt direkt über Einladungslink oder QR-Code bei, und wähle dann deine Sprache.',
+  dialectsAria: 'Verfügbare arabische Dialekte für die Übersetzung',
+  joinHint: 'Kein Zuhörer-Konto und keine App-Installation nötig – läuft im Browser und kann zum Startbildschirm hinzugefügt werden.',
+  footerBrand: 'Live-Übersetzung — für Referenten und Zuhörer in Bibelunterricht-Veranstaltungen.',
+  footerNote: 'Automatische Übersetzungen können Fehler enthalten; prüfe bei Bedarf den Originaltext, besonders bei Bibelzitaten.',
+};
+
+const LANDING_HE: LandingStrings = {
+  brandName: 'תרגום חי',
+  uiLangLabel: 'שפת הממשק',
+  codeFormLabel: 'או הזינו את קוד המפגש',
+  codeFormButton: 'הצטרפות',
+  codeFormError: 'קוד מפגש מורכב מ-6 אותיות או ספרות (ללא 0, 1, O, I או L).',
+  skipToContent: 'דלג לתוכן',
+  brandSub: 'ללימוד המקרא',
+  navAria: 'ניווט ראשי',
+  forHosts: 'למרצים',
+  forListeners: 'למאזינים',
+  heroEyebrow: 'תרגום חי · טקסט ושמע',
+  heroTitle: 'שמעו את השיעור בשפה שלכם',
+  heroTitleAccent: ' ועקבו אחרי התרגום בזמן אמת',
+  heroLead:
+    'אפליקציית ווב שפועלת ישירות בדפדפן: המרצה מדבר בערבית, אנגלית, גרמנית, עברית או צרפתית, וכל מאזין בוחר את שפת התרגום הרצויה לו — ערבית, אנגלית, גרמנית או עברית — כטקסט וקול, בלי להתקין אפליקציה.',
+  joinListener: 'הצטרפות כמאזין',
+  startHost: 'פתיחת מפגש כמרצה',
+  heroLangsAria: 'שפות דיבור נתמכות',
+  autoDetect: 'זיהוי אוטומטי',
+  stageLive: 'שידור חי',
+  stageMeta: 'ואן דייק · יוחנן 3:16',
+  featuresEyebrow: 'למה תרגום חי?',
+  featuresTitle: 'בנוי למפגשי לימוד ודרשה',
+  feature1Title: 'השהיה קצרה בזמן הדיבור',
+  feature1Body:
+    'כל משפט מתורגם מיד עם סיום דברי המרצה, כך שהמאזין רואה אותו בשפתו תוך שניות — עם קול סינתטי למי שרוצה להאזין.',
+  feature2Title: 'ואן דייק לערבית ותרגום טבעי לשפות אחרות',
+  feature2Body:
+    'תרגום לערבית עוקב אחרי נוסח ואן דייק בציטוטי מקרא; ביעדי אנגלית, גרמנית ועברית מתורגמים הפסוקים בנוסח מקראי ברור וטבעי בשפה הנבחרת.',
+  feature3Title: 'שלושה מצבי האזנה ושפה שכל מאזין בוחר',
+  feature3Body:
+    'שמע + כיתוביות, שמע בלבד או טקסט בלבד — אפשר להחליף מצב ושפת תרגום בכל שלב, וגם להחליף את שפת הממשק בין ערבית, אנגלית, גרמנית ועברית.',
+  feature4Title: 'שמירת המפגש אופציונלית ועל המכשיר של המרצה',
+  feature4Body:
+    'המרצה יכול להקליט את שמע המפגש מקומית במכשיר שלו, ובסיום להוריד את הטקסט וההקלטה או לשלוח אותם למייל. שום דבר לא מועלה אוטומטית ושמע אינו נשמר בשרת.',
+  stepsEyebrow: 'איך זה עובד?',
+  stepsTitle: 'שלושה שלבים מהמיקרופון לאוזן',
+  stepNumbers: ['1', '2', '3'],
+  step1Title: 'המרצה פותח מפגש',
+  step1Body: 'בוחרים שפת דיבור (כולל ערבית) וניב, ומאשרים מיקרופון. קוד המפגש וקוד ה-QR מופיעים מיד.',
+  step2Title: 'המאזינים מצטרפים עם הקוד',
+  step2Body: 'סורקים את קוד ה-QR בטלפון או מקלידים את הקוד בן 6 התווים, ובוחרים שפת תרגום, שפת ממשק ומצב האזנה.',
+  step3Title: 'התרגום מגיע כטקסט וקול',
+  step3Body: 'התרגום מופיע על המסך ונקרא בקול בשפה שנבחרה. בסיום המפגש המרצה יכול לשמור את הטקסט וההקלטה.',
+  joinEyebrow: 'למאזינים',
+  joinTitle: 'יש לכם קוד מפגש?',
+  joinBody: 'הזינו את הקוד בן 6 התווים שמופיע על מסך המרצה, או הצטרפו ישירות דרך קישור ההזמנה או קוד ה-QR, ואז בחרו את השפה.',
+  dialectsAria: 'ניבי ערבית זמינים לתרגום',
+  joinHint: 'אין צורך בחשבון מאזין או בהתקנת אפליקציה — הכול פועל בדפדפן ואפשר להוסיף למסך הבית.',
+  footerBrand: 'תרגום חי — למרצים ולמאזינים במפגשי לימוד מקרא.',
+  footerNote: 'תרגום אוטומטי עלול לטעות; בדקו את המקור בעת הצורך, במיוחד בציטוטי מקרא.',
+};
+
+export const LANDING_STRINGS: Record<UiLang, LandingStrings> = {
+  ar: LANDING_AR,
+  en: LANDING_EN,
+  de: LANDING_DE,
+  he: LANDING_HE,
 };
 
 const SOURCE_LANG_LABELS: Record<UiLang, Record<string, string>> = {

@@ -1,11 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LISTENER_MODES, TARGET_LANGS } from '@assembly/shared';
 import {
+  LANDING_STRINGS,
   LISTENER_STRINGS,
+  LS_UI_LANG,
   MODE_TEXTS,
   UI_LANGS,
+  detectUiLang,
   dialectLabelFor,
   formatCount,
+  persistUiLang,
   sourceLangLabelFor,
   targetLangLabelFor,
   targetLangNativeLabel,
@@ -20,6 +24,10 @@ function keysOf(obj: object): string[] {
 }
 
 describe('listener i18n', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('defines every listener string in all four UI languages', () => {
     const baseKeys = keysOf(LISTENER_STRINGS.ar);
     expect(baseKeys.length).toBeGreaterThan(60);
@@ -88,6 +96,44 @@ describe('listener i18n', () => {
     expect(dialectLabelFor('egyptian', 'en')).toBe('Egyptian Arabic');
     expect(dialectLabelFor('msa', 'de')).toBe('Modernes Hocharabisch');
     expect(dialectLabelFor('msa', 'ar')).toBe('الفصحى (قياسي)');
+  });
+
+  it('defines a complete landing page dictionary in all four UI languages', () => {
+    const ar = LANDING_STRINGS.ar as unknown as Record<string, unknown>;
+    const keys = Object.keys(ar).sort();
+    expect(keys.length).toBeGreaterThan(35);
+    for (const lang of UI_LANGS) {
+      const strings = LANDING_STRINGS[lang] as unknown as Record<string, unknown>;
+      expect(Object.keys(strings).sort()).toEqual(keys);
+      for (const key of keys) {
+        const value = strings[key];
+        if (Array.isArray(value)) {
+          expect(value.length, `${lang}.${key}`).toBe(3);
+          for (const item of value) expect(String(item).trim().length).toBeGreaterThan(0);
+        } else {
+          expect(typeof value, `${lang}.${key}`).toBe('string');
+          expect((value as string).trim().length, `${lang}.${key}`).toBeGreaterThan(0);
+        }
+      }
+    }
+  });
+
+  it('detects the initial UI language from storage or the browser language', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    });
+    vi.stubGlobal('window', { localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) } });
+    vi.stubGlobal('navigator', { language: 'de-DE' });
+    expect(detectUiLang()).toBe('de');
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    expect(detectUiLang()).toBe('en');
+    vi.stubGlobal('navigator', { language: 'fr-FR' });
+    expect(detectUiLang()).toBe('ar');
+    persistUiLang('he');
+    expect(store.get(LS_UI_LANG)).toBe('he');
+    expect(detectUiLang()).toBe('he');
   });
 
   it('exposes a few sanity strings for non-Arabic listeners', () => {

@@ -3,7 +3,6 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AUDIO_OUT_SAMPLE_RATE,
   DEFAULT_SETTINGS,
-  DEFAULT_TARGET_LANG,
   LISTENER_MODES,
   TARGET_LANGS,
   WS_CLOSE,
@@ -24,18 +23,19 @@ import { translationFor } from '../lib/room';
 import {
   LISTENER_STRINGS,
   MODE_TEXTS,
-  UI_LANGS,
+  detectUiLang,
   dialectLabelFor,
   formatCount,
+  persistUiLang,
   sourceLangLabelFor,
   targetLangLabelFor,
   tpl,
   uiLangDir,
-  uiLangOption,
   type ListenerStrings,
   type UiLang,
 } from '../lib/i18n';
 import { readStored, writeStored } from '../lib/format';
+import { LanguageSwitcher } from '../components/LanguageSwitcher';
 import { useRelay } from '../hooks/useRelay';
 import type { ReconnectingSocket, RelayConnState, RelayStateInfo } from '../lib/socket';
 import { Banner } from '../components/Banner';
@@ -73,7 +73,6 @@ type FetchErrorKind = 'notFound' | 'network' | 'generic';
 const LS_MODE = 'lat.listenerMode';
 const LS_FONT = 'lat.fontSize';
 const LS_LANG = 'lat.listenerLang';
-const LS_UI_LANG = 'lat.listenerUiLang';
 const DEFAULT_FONT = 26;
 const MIN_FONT = 16;
 const MAX_FONT = 44;
@@ -92,14 +91,11 @@ function initialFont(): number {
   return Number.isFinite(stored) && stored > 0 ? clampFont(stored) : DEFAULT_FONT;
 }
 
-function initialUiLang(): UiLang {
-  const stored = readStored(LS_UI_LANG);
-  return stored && (UI_LANGS as readonly string[]).includes(stored) ? (stored as UiLang) : 'ar';
-}
-
-function initialTargetLang(): TargetLang {
+function initialTargetLang(uiLang: UiLang): TargetLang {
   const stored = readStored(LS_LANG);
-  return stored && TARGET_LANGS.some((l) => l.id === stored) ? (stored as TargetLang) : DEFAULT_TARGET_LANG;
+  if (stored && TARGET_LANGS.some((l) => l.id === stored)) return stored as TargetLang;
+  // No stored target language yet: default to the interface language.
+  return uiLang;
 }
 
 function endedTitle(kind: EndedKind, t: ListenerStrings): string {
@@ -162,19 +158,7 @@ function JoinTopBar({
         </span>
       </Link>
       <div className="topbar-actions">
-        <select
-          className="lang-select"
-          aria-label={t.uiLangLabel}
-          title={t.uiLangLabel}
-          value={uiLang}
-          onChange={(e) => onUiLangChange(e.target.value as UiLang)}
-        >
-          {UI_LANGS.map((lang) => (
-            <option key={lang} value={lang} lang={lang}>
-              {uiLangOption(lang)?.nativeLabel ?? lang}
-            </option>
-          ))}
-        </select>
+        <LanguageSwitcher value={uiLang} onChange={onUiLangChange} label={t.uiLangLabel} />
         <Link to="/host" className="btn btn-ghost btn-sm">
           <IconMic size={16} />
           <span>{t.hostLink}</span>
@@ -228,7 +212,7 @@ export default function JoinPage() {
   const rawRoom = searchParams.get('room') ?? '';
   const code = normalizeRoomCode(rawRoom);
 
-  const [uiLang, setUiLang] = useState<UiLang>(initialUiLang);
+  const [uiLang, setUiLang] = useState<UiLang>(detectUiLang);
   const t = LISTENER_STRINGS[uiLang];
 
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -251,7 +235,7 @@ export default function JoinPage() {
 
   const [mode, setMode] = useState<ListenerMode>(initialMode);
   const modeRef = useRef<ListenerMode>(mode);
-  const [targetLang, setTargetLang] = useState<TargetLang>(initialTargetLang);
+  const [targetLang, setTargetLang] = useState<TargetLang>(() => initialTargetLang(uiLang));
   const targetLangRef = useRef<TargetLang>(targetLang);
   const [joined, setJoined] = useState<{ mode: ListenerMode; lang: TargetLang } | null>(null);
   const joinedRef = useRef(false);
@@ -349,6 +333,17 @@ export default function JoinPage() {
     },
     [],
   );
+
+  // Warn before accidentally closing/refreshing a live listener tab.
+  useEffect(() => {
+    if (phase !== 'joining' && phase !== 'live') return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [phase]);
 
   // Mobile browsers may suspend audio while backgrounded; resume on return.
   useEffect(() => {
@@ -513,7 +508,15 @@ export default function JoinPage() {
 
   function handleUiLangChange(next: UiLang): void {
     setUiLang(next);
-    writeStored(LS_UI_LANG, next);
+    persistUiLang(next);
+    // If the listener has not picked a target language explicitly yet, follow the UI language.
+    if (!readStored(LS_LANG)) {
+      targetLangRef.current = next;
+      setTargetLang(next);
+      if (joinedRef.current) {
+        relaySocketRef.current?.sendJson({ type: 'set-lang', lang: next });
+      }
+    }
   }
 
   function pickMode(next: ListenerMode): void {
