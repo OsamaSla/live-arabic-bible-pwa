@@ -3,10 +3,12 @@ import {
   AUDIO_IN_SAMPLE_RATE,
   PROTOCOL_VERSION,
   REPORT_LIMITS,
+  TRANSCRIBE_LIMITS,
   normalizeRoomCode,
   type CreateSessionResponse,
   type PublicConfig,
   type SessionReportResponse,
+  type TranscribeChunkResponse,
 } from '@assembly/shared';
 import type { Config } from './config';
 import { createLogger, type Logger } from './logger';
@@ -18,6 +20,7 @@ import {
   createSessionSchema,
   firstIssue,
   sessionReportSchema,
+  transcribeChunkSchema,
 } from './validation';
 import { applyCors, isOriginAllowed } from './http/cors';
 import { clientIp, HttpError, readJsonBody } from './http/body';
@@ -82,6 +85,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     : null;
   const createLimiter = new FixedWindowRateLimiter(config.SESSION_RATE_LIMIT_PER_MINUTE);
   const reportLimiter = new FixedWindowRateLimiter(config.REPORT_RATE_LIMIT_PER_MINUTE);
+  const transcribeLimiter = new FixedWindowRateLimiter(120);
   const reportingEnabled = Boolean(config.RESEND_API_KEY && config.REPORT_TO_EMAIL);
   const startedAt = Date.now();
 
@@ -175,6 +179,12 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     const reportMatch = /^\/api\/sessions\/([A-Za-z0-9]{1,12})\/report$/.exec(pathname);
     if (method === 'POST' && reportMatch) {
       await handleReport(req, res, reportMatch[1] ?? '');
+      return;
+    }
+
+    const transcribeMatch = /^\/api\/sessions\/([A-Za-z0-9]{1,12})\/transcribe$/.exec(pathname);
+    if (method === 'POST' && transcribeMatch) {
+      await handleTranscribe(req, res, transcribeMatch[1] ?? '');
       return;
     }
 
@@ -272,6 +282,69 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
         throw new HttpError(502, 'email_failed', 'Could not send the session email. Try again later.');
       }
       throw err;
+    }
+  };
+
+  /** Transcribes a short host PCM chunk with the configured relay STT fallback. */
+  const handleTranscribe = async (
+    req: IncomingMessage,
+    res: ServerResponse,
+    rawCode: string,
+  ): Promise<void> => {
+    if (!transcribeLimiter.consume(clientIp(req))) {
+      throw new HttpError(429, 'rate_limited', 'Too many transcription requests. Try again in a minute.');
+    }
+    const code = normalizeRoomCode(rawCode);
+    if (!code) throw new HttpError(400, 'bad_room_code', 'Invalid room code.');
+
+    const tokenHeader = req.headers['x-host-token'];
+    const token = typeof tokenHeader === 'string' ? tokenHeader.trim() : '';
+    if (!rooms.authorizeReport(code, token)) {
+      throw new HttpError(401, 'host_auth_failed', 'Invalid host token for this session.');
+    }
+    if (providers.stt.name !== 'browser' || !providers.fallbackStt) {
+      throw new HttpError(
+        503,
+        'stt_fallback_unavailable',
+        'Server-side transcription is not available for this session.',
+      );
+    }
+
+    const rawBody = await readJsonBody(req, TRANSCRIBE_LIMITS.maxBase64Chars + 4096);
+    const parsed = transcribeChunkSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new HttpError(400, 'invalid_request', `Invalid chunk payload (${firstIssue(parsed.error)}).`);
+    }
+    const cleaned = parsed.data.audio.base64.replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) {
+      throw new HttpError(400, 'invalid_request', 'Invalid chunk payload (audio.base64: invalid base64).');
+    }
+    const bytes = Buffer.from(cleaned, 'base64');
+    if (bytes.length === 0 || bytes.length % 2 !== 0) {
+      throw new HttpError(400, 'invalid_request', 'Invalid chunk payload (audio: expected PCM16).');
+    }
+    if (bytes.length > TRANSCRIBE_LIMITS.maxPcmBytes) {
+      throw new HttpError(413, 'payload_too_large', 'Audio chunk is too large.');
+    }
+    const pcm = new Int16Array(bytes.length / 2);
+    for (let i = 0; i < pcm.length; i += 1) pcm[i] = bytes.readInt16LE(i * 2);
+
+    try {
+      const result = await rooms.transcribeHostChunk(code, pcm);
+      if (!result) throw new HttpError(404, 'room_not_found', 'Room not found.');
+      const response: TranscribeChunkResponse = {
+        ok: true,
+        text: result.text,
+        ...(result.language ? { language: result.language } : {}),
+      };
+      sendJson(res, 200, response);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      logger.warn('Host chunk transcription failed', {
+        code,
+        message: toError(err).message.slice(0, 200),
+      });
+      throw new HttpError(502, 'stt_failed', 'Server-side transcription failed.');
     }
   };
 

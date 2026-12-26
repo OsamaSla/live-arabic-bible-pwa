@@ -287,6 +287,33 @@ export interface SessionReportResponse {
   audioAttached: boolean;
 }
 
+/** Limits for short host audio chunks uploaded when Web Speech is silent (mobile / >4 s). */
+export const TRANSCRIBE_LIMITS = {
+  sampleRate: AUDIO_IN_SAMPLE_RATE,
+  maxChunkMs: 10_000,
+  maxPcmBytes: AUDIO_IN_SAMPLE_RATE * 2 * 10,
+  maxBase64Chars: Math.ceil((AUDIO_IN_SAMPLE_RATE * 2 * 10) / 3) * 4 + 64,
+} as const;
+
+/**
+ * Host → POST /api/sessions/:code/transcribe (authenticated with the host token).
+ * Audio is mono PCM16 little-endian at 16 kHz so every relay STT provider can
+ * consume it without container decoding.
+ */
+export interface TranscribeChunkRequest {
+  audio: {
+    encoding: 'pcm_s16le';
+    sampleRate: number;
+    base64: string;
+  };
+}
+
+export interface TranscribeChunkResponse {
+  ok: true;
+  text: string;
+  language?: string;
+}
+
 /** ---------- WebSocket protocol (JSON control frames) ---------- */
 
 export interface ServerHello {

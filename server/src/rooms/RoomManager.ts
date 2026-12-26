@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import WebSocket from 'ws';
 import {
+  AUDIO_IN_SAMPLE_RATE,
   AUDIO_OUT_SAMPLE_RATE,
   DEFAULT_TARGET_LANG,
   WS_CLOSE,
@@ -63,6 +64,10 @@ interface Room {
   pipeline: TranslationPipeline | null;
   /** Present only in browser STT mode when a server fallback provider is configured. */
   sttFallback: ServerSttFallback | null;
+  /** Whether any host microphone audio has reached the relay in this room. */
+  hostAudioSeen: boolean;
+  /** True once the host switches to chunked REST transcription (mobile / silent Web Speech). */
+  chunkSttActive: boolean;
   history: CaptionEvent[];
   lastCaptionId: number;
 }
@@ -149,6 +154,8 @@ export class RoomManager {
       listeners: new Map(),
       pipeline: null,
       sttFallback: null,
+      hostAudioSeen: false,
+      chunkSttActive: false,
       history: [],
       lastCaptionId: 0,
     };
@@ -356,9 +363,15 @@ export class RoomManager {
   pushHostAudio(code: string, ws: WebSocket, pcm: Int16Array): boolean {
     const room = this.rooms.get(code);
     if (!room || room.host !== ws || !room.pipeline) return false;
+    if (!room.hostAudioSeen) {
+      room.hostAudioSeen = true;
+      this.deps.logger.info('Host audio streaming started', { code });
+    }
     // Browser STT mode: buffer host audio so the relay can take over instantly
     // when Web Speech is silent; other modes stream straight into the pipeline.
-    room.sttFallback?.pushAudio(pcm);
+    // Once chunked REST fallback owns transcription, ignore streamed frames so
+    // the same utterance is never captioned by both paths.
+    if (!room.chunkSttActive) room.sttFallback?.pushAudio(pcm);
     room.pipeline.pushAudio(pcm);
     return true;
   }
@@ -370,7 +383,7 @@ export class RoomManager {
     if (room.sttFallback) {
       // Once server transcription is active, ignore late browser results so the
       // same utterance is never captioned twice.
-      if (room.sttFallback.isActive) return true;
+      if (room.sttFallback.isActive || room.chunkSttActive) return true;
       room.sttFallback.recordBrowserTranscript();
     }
     room.pipeline.pushTranscript(text, language);
@@ -386,11 +399,83 @@ export class RoomManager {
   }
 
   /** Host reports that browser Web Speech failed; activate relay STT immediately. */
-  notifyBrowserSttError(code: string, ws: WebSocket): boolean {
+  notifyBrowserSttError(code: string, ws: WebSocket, reason?: string): boolean {
     const room = this.rooms.get(code);
     if (!room || room.host !== ws) return false;
-    room.sttFallback?.activateFromError();
+    this.deps.logger.info('Host requested relay STT', {
+      code,
+      reason: reason ?? 'unknown',
+      fallbackAvailable: room.sttFallback !== null,
+      chunkActive: room.chunkSttActive,
+    });
+    if (!room.chunkSttActive) room.sttFallback?.activateFromError();
     return true;
+  }
+
+  /**
+   * Transcribes one short host PCM chunk with the configured relay fallback
+   * provider (Gemini/OpenAI) and pushes the result through the normal pipeline,
+   * so chunked fallback captions are identical to browser/PC transcripts.
+   * Returns null when the room no longer exists.
+   */
+  async transcribeHostChunk(
+    code: string,
+    pcm: Int16Array,
+  ): Promise<{ text: string; language?: string } | null> {
+    const room = this.rooms.get(code);
+    if (!room) return null;
+    const provider = this.deps.fallbackStt;
+    if (!provider || this.deps.providers.stt.name !== 'browser') return null;
+    if (!room.pipeline) throw new Error('Translation pipeline is not ready yet.');
+    if (room.sttFallback?.isActive) {
+      this.deps.logger.debug('Host audio chunk ignored; relay STT is already active', { code });
+      return { text: '' };
+    }
+    if (!room.chunkSttActive) {
+      room.chunkSttActive = true;
+      // Cancel any armed relay streaming fallback timer/buffer; chunked mode
+      // now owns transcription for this room.
+      room.sttFallback?.recordBrowserTranscript();
+      this.deps.logger.info('Host switched to chunked relay STT', {
+        code,
+        provider: provider.name,
+      });
+    }
+
+    const result: { segment?: { text: string; language?: string } } = {};
+    const failure: { error?: Error } = {};
+    const stream = await provider.openStream({
+      language: room.settings.sourceLang,
+      sampleRate: AUDIO_IN_SAMPLE_RATE,
+      onFinal: (segment) => {
+        if (!result.segment) result.segment = segment;
+      },
+      onError: (error) => {
+        if (!failure.error) failure.error = error;
+      },
+    });
+    stream.pushAudio(pcm);
+    await stream.end();
+    if (failure.error) throw failure.error;
+    const text = result.segment?.text?.trim() ?? '';
+    const language =
+      result.segment?.language ??
+      (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+    this.deps.logger.info('Host chunk transcribed', {
+      code,
+      provider: provider.name,
+      pcmMs: Math.round((pcm.length / AUDIO_IN_SAMPLE_RATE) * 1000),
+      hasText: text.length > 0,
+    });
+    if (room.sttFallback?.isActive) {
+      // The streaming fallback activated while this chunk was in flight; it now
+      // owns transcription, so drop the chunk result to avoid double captions.
+      return { text: '' };
+    }
+    if (text && this.rooms.get(code) === room) {
+      room.pipeline?.pushTranscript(text, language);
+    }
+    return { text, ...(language ? { language } : {}) };
   }
 
   updateSettings(code: string, ws: WebSocket, settings: SessionSettings): boolean {
@@ -626,7 +711,7 @@ export class RoomManager {
       /** True when the host's speech is recognised in the browser (Web Speech API), not on the relay. */
       clientStt: this.deps.providers.stt.name === 'browser',
       /** True when the host browser failed over to relay-side transcription. */
-      sttFallbackActive: room.sttFallback?.isActive ?? false,
+      sttFallbackActive: room.sttFallback?.isActive || room.chunkSttActive,
       /** True when the relay has a server-side fallback configured for browser STT. */
       sttFallbackAvailable: room.sttFallback !== null,
       /** True when listeners synthesize Arabic speech locally (Web Speech Synthesis); no server audio is sent. */

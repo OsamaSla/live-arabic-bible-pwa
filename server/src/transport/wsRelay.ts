@@ -198,7 +198,7 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
             sendError(ws, 'not_host', 'This connection is not the active host of the room.');
           }
         } else if (cmd.type === 'browser-stt-error') {
-          if (!rooms.notifyBrowserSttError(code, ws)) {
+          if (!rooms.notifyBrowserSttError(code, ws, cmd.code)) {
             sendError(ws, 'not_host', 'This connection is not the active host of the room.');
           }
         } else if (cmd.type === 'end-session') {

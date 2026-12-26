@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import {
+  AUDIO_IN_SAMPLE_RATE,
   GLOSSARY_LIMITS,
   LISTENER_MODE_IDS,
   REPORT_LIMITS,
   SOURCE_LANG_CODES,
   TARGET_DIALECT_IDS,
   TARGET_LANG_IDS,
+  TRANSCRIBE_LIMITS,
   type ListenerMode,
   type SourceLang,
   type TargetDialect,
@@ -90,6 +92,18 @@ export const sessionReportSchema = z
     listenerCount: z.number().int().min(0).max(100_000).optional(),
     captions: z.array(reportCaptionSchema).max(REPORT_LIMITS.maxCaptions),
     audio: reportAudioSchema.optional(),
+  })
+  .strict();
+
+export const transcribeChunkSchema = z
+  .object({
+    audio: z
+      .object({
+        encoding: z.literal('pcm_s16le'),
+        sampleRate: z.literal(AUDIO_IN_SAMPLE_RATE),
+        base64: z.string().min(4).max(TRANSCRIBE_LIMITS.maxBase64Chars),
+      })
+      .strict(),
   })
   .strict();
 

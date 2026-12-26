@@ -927,6 +927,117 @@ describe('Relay server STT fallback', () => {
     host.sendJson({ type: 'end-session' });
     await host.waitFor((m) => m.type === 'room-ended');
   });
+
+  function pcmChunkBase64(frames = 25): string {
+    const samples = frames * PCM_FRAME.length;
+    const bytes = Buffer.alloc(samples * 2);
+    for (let i = 0; i < samples; i += 1) {
+      bytes.writeInt16LE(PCM_FRAME[i % PCM_FRAME.length]!, i * 2);
+    }
+    return bytes.toString('base64');
+  }
+
+  function chunkBody(base64 = pcmChunkBase64()): Record<string, unknown> {
+    return { audio: { encoding: 'pcm_s16le', sampleRate: 16000, base64 } };
+  }
+
+  it('transcribes uploaded host chunks through the pipeline and silences other fallbacks', async () => {
+    const { base, wsBase, calls } = await startFallbackRelay(() => 'Chunked caption');
+    const created = await createSession(base);
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    const res = await postJson<{ ok: boolean; text: string; language?: string }>(
+      `${base}/api/sessions/${created.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': created.hostToken },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, text: 'Chunked caption', language: 'en' });
+    const caption = await listener.waitFor((m) => m.type === 'caption');
+    expect(caption).toMatchObject({
+      source: 'Chunked caption',
+      translations: { ar: 'ترجمة تجريبية: Chunked caption' },
+    });
+    expect(calls).toHaveLength(1);
+
+    // Late browser transcripts are ignored once chunked fallback owns the room.
+    host.sendJson({ type: 'transcript', text: 'late browser words', language: 'en' });
+    // Streamed PCM must not arm or activate the relay streaming fallback.
+    for (let i = 0; i < 15; i += 1) host.sendPcm(PCM_FRAME);
+    for (let i = 0; i < 25; i += 1) host.sendPcm(new Int16Array(640));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(host.messages.some((m) => m.type === 'stt-fallback')).toBe(false);
+    expect(listener.messages.filter((m) => m.type === 'caption')).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+
+    await host.close();
+    const host2 = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host2.opened;
+    expect(await host2.waitFor((m) => m.type === 'room-state')).toMatchObject({
+      clientStt: true,
+      sttFallbackAvailable: true,
+      sttFallbackActive: true,
+    });
+    // A later browser error does not activate the streaming fallback in chunk mode.
+    host2.sendJson({ type: 'browser-stt-error', code: 'network' });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(host2.messages.some((m) => m.type === 'stt-fallback')).toBe(false);
+    expect(calls).toHaveLength(1);
+
+    host2.sendJson({ type: 'end-session' });
+    await host2.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('rejects chunk transcription with bad auth, invalid payloads, or no fallback provider', async () => {
+    const { base, calls } = await startFallbackRelay(() => 'never used');
+    const created = await createSession(base);
+    const url = `${base}/api/sessions/${created.code}/transcribe`;
+
+    const noAuth = await postJson<{ error: { code: string } }>(url, chunkBody());
+    expect(noAuth.status).toBe(401);
+    expect(noAuth.body.error.code).toBe('host_auth_failed');
+
+    const wrongAuth = await postJson<{ error: { code: string } }>(url, chunkBody(), {
+      'x-host-token': 'wrong-token',
+    });
+    expect(wrongAuth.status).toBe(401);
+
+    const badSampleRate = await postJson<{ error: { code: string } }>(
+      url,
+      { audio: { encoding: 'pcm_s16le', sampleRate: 8000, base64: 'AAAA' } },
+      { 'x-host-token': created.hostToken },
+    );
+    expect(badSampleRate.status).toBe(400);
+
+    const oddBytes = await postJson<{ error: { code: string } }>(
+      url,
+      chunkBody('AA=='),
+      { 'x-host-token': created.hostToken },
+    );
+    expect(oddBytes.status).toBe(400);
+    expect(calls).toHaveLength(0);
+
+    const noFallback = await startRelay({
+      PROVIDER_MODE: 'auto',
+      STT_PROVIDER: 'browser',
+      MT_PROVIDER: 'mock',
+      TTS_PROVIDER: 'browser',
+    });
+    const room = await createSession(noFallback.base);
+    const unavailable = await postJson<{ error: { code: string } }>(
+      `${noFallback.base}/api/sessions/${room.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': room.hostToken },
+    );
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body.error.code).toBe('stt_fallback_unavailable');
+  });
 });
 
 // ---------------------------------------------------------------------------
