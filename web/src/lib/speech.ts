@@ -1,26 +1,41 @@
-import type { SourceLang, TargetDialect } from '@assembly/shared';
+import type { SourceLang, TargetDialect, TargetLang } from '@assembly/shared';
 
 /** ---------- Language mapping helpers ---------- */
 
 const RECOGNITION_LANG: Record<Exclude<SourceLang, 'auto'>, string> = {
+  ar: 'ar-SA',
   en: 'en-US',
   de: 'de-DE',
   he: 'he-IL',
   fr: 'fr-FR',
 };
 
+/** Browser Web Speech locale for Arabic speech, following the host's dialect picker. */
+const ARABIC_RECOGNITION_LANG: Record<TargetDialect, string> = {
+  msa: 'ar-SA',
+  gulf: 'ar-SA',
+  egyptian: 'ar-EG',
+  levantine: 'ar-LB',
+  maghrebi: 'ar-MA',
+};
+
 const SUPPORTED_PREFIXES: Record<string, Exclude<SourceLang, 'auto'>> = {
+  ar: 'ar',
   en: 'en',
   de: 'de',
   he: 'he',
   fr: 'fr',
 };
 
-export function recognitionLangForSource(sourceLang: SourceLang): string {
+export function recognitionLangForSource(
+  sourceLang: SourceLang,
+  dialect: TargetDialect = 'msa',
+): string {
+  if (sourceLang === 'ar') return ARABIC_RECOGNITION_LANG[dialect] ?? 'ar-SA';
   if (sourceLang !== 'auto') return RECOGNITION_LANG[sourceLang];
   const nav =
     typeof navigator !== 'undefined' && typeof navigator.language === 'string'
-      ? navigator.language.replace(/_/g, '-')
+      ? navigator.language.replace('_', '-')
       : '';
   const [head, ...rest] = nav.split('-');
   const code = head ? SUPPORTED_PREFIXES[head.toLowerCase()] : undefined;
@@ -30,10 +45,12 @@ export function recognitionLangForSource(sourceLang: SourceLang): string {
   return rest.length > 0 && rest[0] ? nav : RECOGNITION_LANG[code];
 }
 
-/** Maps a BCP-47 recognition language (en-US, de-DE…) to a supported source code. */
+/** Maps a BCP-47 recognition language (en-US, ar-EG…) to a supported source code. */
 export function languageCodeForRecognition(lang: string): string | undefined {
   const prefix = lang.split('-')[0]?.toLowerCase();
-  return prefix === 'en' || prefix === 'de' || prefix === 'he' || prefix === 'fr' ? prefix : undefined;
+  return prefix === 'ar' || prefix === 'en' || prefix === 'de' || prefix === 'he' || prefix === 'fr'
+    ? prefix
+    : undefined;
 }
 
 const TTS_LANG: Record<TargetDialect, string> = {
@@ -46,6 +63,33 @@ const TTS_LANG: Record<TargetDialect, string> = {
 
 export function ttsLangForDialect(dialect: TargetDialect): string {
   return TTS_LANG[dialect] ?? 'ar-SA';
+}
+
+const TARGET_TTS_LANG: Record<Exclude<TargetLang, 'ar'>, string> = {
+  en: 'en-US',
+  de: 'de-DE',
+  he: 'he-IL',
+};
+
+/** SpeechSynthesis BCP-47 tag for a listener's chosen target language. */
+export function ttsLangForTarget(targetLang: TargetLang, dialect: TargetDialect): string {
+  if (targetLang === 'ar') return ttsLangForDialect(dialect);
+  return TARGET_TTS_LANG[targetLang] ?? 'en-US';
+}
+
+/** Picks the closest available voice for an exact BCP-47 tag (e.g. "de-DE"), then any same-language voice. */
+export function pickVoiceForLang(
+  voices: readonly SpeechSynthesisVoice[],
+  lang: string,
+): SpeechSynthesisVoice | null {
+  const target = lang.toLowerCase().replace('_', '-');
+  const normalized = (voice: SpeechSynthesisVoice): string => voice.lang.toLowerCase().replace('_', '-');
+  return (
+    voices.find((voice) => normalized(voice) === target) ??
+    voices.find((voice) => normalized(voice).startsWith(`${target.split('-')[0]}-`)) ??
+    voices.find((voice) => normalized(voice) === target.split('-')[0]) ??
+    null
+  );
 }
 
 /** Picks the closest available Arabic voice for the requested dialect. */
@@ -275,12 +319,13 @@ export class BrowserStt {
 const TTS_MAX_PENDING = 3;
 
 /**
- * Listener-side Arabic speech synthesis with a bounded queue so playback stays
- * near live captions instead of building a long backlog.
+ * Listener-side speech synthesis in the listener's chosen target language with
+ * a bounded queue so playback stays near live captions instead of building a
+ * long backlog.
  */
 export class BrowserTts {
   private readonly synth: SpeechSynthesis | null;
-  private queue: Array<{ text: string; dialect: TargetDialect }> = [];
+  private queue: Array<{ text: string; targetLang: TargetLang; dialect: TargetDialect }> = [];
   private speaking = false;
   private generation = 0;
   private watchdog: ReturnType<typeof setTimeout> | null = null;
@@ -300,12 +345,12 @@ export class BrowserTts {
       .some((voice) => voice.lang.toLowerCase().replace('_', '-').startsWith('ar'));
   }
 
-  speak(text: string, dialect: TargetDialect): void {
+  speak(text: string, opts: { targetLang: TargetLang; dialect: TargetDialect }): void {
     if (!this.synth) return;
     const clean = text.trim();
     if (!clean) return;
     if (this.queue.length >= TTS_MAX_PENDING) this.queue.shift();
-    this.queue.push({ text: clean, dialect });
+    this.queue.push({ text: clean, targetLang: opts.targetLang, dialect: opts.dialect });
     if (!this.speaking) this.next(this.generation);
   }
 
@@ -333,8 +378,13 @@ export class BrowserTts {
     }
     this.speaking = true;
     const utterance = new SpeechSynthesisUtterance(item.text);
-    utterance.lang = ttsLangForDialect(item.dialect);
-    const voice = pickArabicVoice(this.synth.getVoices(), item.dialect);
+    const lang = ttsLangForTarget(item.targetLang, item.dialect);
+    utterance.lang = lang;
+    const voices = this.synth.getVoices();
+    const voice =
+      item.targetLang === 'ar'
+        ? pickArabicVoice(voices, item.dialect)
+        : pickVoiceForLang(voices, lang);
     if (voice) utterance.voice = voice;
     utterance.rate = 1;
 

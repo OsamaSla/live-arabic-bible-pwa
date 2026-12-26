@@ -8,6 +8,7 @@ import {
   type SessionInfo,
   type SessionReportRequest,
   type SessionReportResponse,
+  type TargetLang,
 } from '@assembly/shared';
 import { apiBase, env } from '../env';
 
@@ -92,6 +93,7 @@ export interface WsTarget {
   role: 'host' | 'listener';
   token?: string;
   mode?: ListenerMode;
+  lang?: TargetLang;
 }
 
 /** Builds the relay WebSocket URL for a host or listener. */
@@ -102,5 +104,6 @@ export function relayWsUrl(target: WsTarget): string {
   url.searchParams.set('role', target.role);
   if (target.token) url.searchParams.set('token', target.token);
   if (target.mode) url.searchParams.set('mode', target.mode);
+  if (target.lang) url.searchParams.set('lang', target.lang);
   return url.toString();
 }

@@ -11,6 +11,7 @@ import {
   sessionFileBase,
   type EndedReportData,
 } from '../src/lib/report';
+import { captionDirection, translationFor } from '../src/lib/room';
 
 function caption(overrides: Partial<CaptionEvent> = {}): CaptionEvent {
   return {
@@ -18,6 +19,7 @@ function caption(overrides: Partial<CaptionEvent> = {}): CaptionEvent {
     id: 1,
     source: 'For God so loved the world',
     arabic: 'لأنه هكذا أحب الله العالم',
+    translations: { ar: 'لأنه هكذا أحب الله العالم' },
     dialect: 'msa',
     sourceLang: 'en',
     ts: 1_700_000_012_000,
@@ -78,6 +80,19 @@ describe('session report helpers', () => {
     expect(text).toContain('المدة: 01:00');
     expect(text).toContain('عدد المقاطع المترجمة: 1');
     expect(text).toContain('[00:12] (English)\nFor God so loved the world\nلأنه هكذا أحب الله العالم');
+  });
+
+  it('picks the caption translation for a target language with Arabic fallback', () => {
+    const c = caption({ translations: { ar: 'عربي', en: 'English', de: 'Deutsch' } });
+    expect(translationFor(c, 'en')).toBe('English');
+    expect(translationFor(c, 'de')).toBe('Deutsch');
+    expect(translationFor(c, 'ar')).toBe('عربي');
+    expect(translationFor(c, 'he')).toBe('');
+    expect(translationFor({ arabic: 'قديم', translations: {} }, 'ar')).toBe('قديم');
+    expect(captionDirection('ar')).toBe('rtl');
+    expect(captionDirection('he')).toBe('rtl');
+    expect(captionDirection('en')).toBe('ltr');
+    expect(captionDirection('de')).toBe('ltr');
   });
 
   it('builds the report payload with metadata and skips over-limit audio', async () => {

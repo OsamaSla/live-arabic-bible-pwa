@@ -3,22 +3,39 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AUDIO_OUT_SAMPLE_RATE,
   DEFAULT_SETTINGS,
+  DEFAULT_TARGET_LANG,
   LISTENER_MODES,
+  TARGET_LANGS,
   WS_CLOSE,
   normalizeRoomCode,
+  targetLangDir,
   type CaptionEvent,
   type ListenerMode,
   type ServerEvent,
   type SessionInfo,
   type SessionSettings,
+  type TargetLang,
 } from '@assembly/shared';
-import { fetchPublicConfig, fetchSessionInfo, relayWsUrl } from '../lib/api';
-import { describeError } from '../lib/errors';
+import { ApiError, fetchPublicConfig, fetchSessionInfo, relayWsUrl } from '../lib/api';
 import { PcmPlayer } from '../lib/audio/player';
 import { BrowserTts } from '../lib/speech';
 import { modeHasAudio, modeHasCaptions } from '../lib/mode';
-import { sourceLangLabel, dialectLabel } from '../lib/room';
-import { readStored, writeStored, toArabicDigits } from '../lib/format';
+import { translationFor } from '../lib/room';
+import {
+  LISTENER_STRINGS,
+  MODE_TEXTS,
+  UI_LANGS,
+  dialectLabelFor,
+  formatCount,
+  sourceLangLabelFor,
+  targetLangLabelFor,
+  tpl,
+  uiLangDir,
+  uiLangOption,
+  type ListenerStrings,
+  type UiLang,
+} from '../lib/i18n';
+import { readStored, writeStored } from '../lib/format';
 import { useRelay } from '../hooks/useRelay';
 import type { ReconnectingSocket, RelayConnState, RelayStateInfo } from '../lib/socket';
 import { Banner } from '../components/Banner';
@@ -50,8 +67,13 @@ type EndedKind =
   | 'already-ended'
   | 'lost';
 
+type NoticeKey = 'ttsUnsupported' | 'modeSwitchDelayed' | 'langSwitchDelayed' | 'rateLimited' | 'genericStreamError';
+type FetchErrorKind = 'notFound' | 'network' | 'generic';
+
 const LS_MODE = 'lat.listenerMode';
 const LS_FONT = 'lat.fontSize';
+const LS_LANG = 'lat.listenerLang';
+const LS_UI_LANG = 'lat.listenerUiLang';
 const DEFAULT_FONT = 26;
 const MIN_FONT = 16;
 const MAX_FONT = 44;
@@ -70,70 +92,144 @@ function initialFont(): number {
   return Number.isFinite(stored) && stored > 0 ? clampFont(stored) : DEFAULT_FONT;
 }
 
-function endedTitle(kind: EndedKind): string {
+function initialUiLang(): UiLang {
+  const stored = readStored(LS_UI_LANG);
+  return stored && (UI_LANGS as readonly string[]).includes(stored) ? (stored as UiLang) : 'ar';
+}
+
+function initialTargetLang(): TargetLang {
+  const stored = readStored(LS_LANG);
+  return stored && TARGET_LANGS.some((l) => l.id === stored) ? (stored as TargetLang) : DEFAULT_TARGET_LANG;
+}
+
+function endedTitle(kind: EndedKind, t: ListenerStrings): string {
   switch (kind) {
     case 'room-full':
-      return 'الجلسة ممتلئة';
+      return t.endedTitleRoomFull;
     case 'not-found':
-      return 'لم نعثر على الجلسة';
+      return t.endedTitleNotFound;
     case 'already-ended':
-      return 'انتهت هذه الجلسة';
+      return t.endedTitleAlreadyEnded;
     default:
-      return 'انتهت الجلسة';
+      return t.endedTitleDefault;
   }
 }
 
-function endedMessage(kind: EndedKind, detail: string | null): string {
-  if (detail) return detail;
+function endedMessage(kind: EndedKind, t: ListenerStrings): string {
   switch (kind) {
     case 'host-timeout':
-      return 'انتهت الجلسة لانقطاع اتصال المحاضر مدة أطول من المهلة المسموحة.';
+      return t.endedHostTimeout;
     case 'expired':
-      return 'انتهت المدة القصوى المحددة للجلسة.';
+      return t.endedExpired;
     case 'server-shutdown':
-      return 'أُعيد تشغيل خادم البث فانتهت الجلسة.';
+      return t.endedServerShutdown;
     case 'room-full':
-      return 'بلغت الجلسة الحد الأقصى لعدد المستمعين. حاول بعد قليل.';
+      return t.endedRoomFull;
     case 'not-found':
-      return 'لم نعثر على جلسة بهذا الرمز. ربما انتهت أو أُعيد تشغيل الخادم.';
+      return t.endedNotFound;
     case 'already-ended':
-      return 'هذه الجلسة انتهت بالفعل. اطلب من المحاضر رمز جلسة جديدة.';
+      return t.endedAlreadyEnded;
     case 'lost':
-      return 'انقطع الاتصال بخادم البث ولم يعد بالإمكان متابعة الجلسة.';
+      return t.endedLost;
     case 'host-ended':
     default:
-      return 'أنهى المحاضر الجلسة. شكرًا لمتابعتك.';
+      return t.endedHostEnded;
   }
 }
 
-function JoinTopBar() {
+function fetchErrorDetail(kind: FetchErrorKind, t: ListenerStrings): string {
+  if (kind === 'notFound') return t.notFoundDetail;
+  if (kind === 'network') return t.errorNetwork;
+  return t.notFoundDefault;
+}
+
+function JoinTopBar({
+  t,
+  uiLang,
+  onUiLangChange,
+}: {
+  t: ListenerStrings;
+  uiLang: UiLang;
+  onUiLangChange: (lang: UiLang) => void;
+}) {
   return (
     <header className="topbar container-narrow">
-      <Link to="/" className="brand brand-sm" aria-label="ترجمة مباشرة — الصفحة الرئيسية">
+      <Link to="/" className="brand brand-sm" aria-label={t.brandName}>
         <LogoMark size={36} />
         <span className="brand-text">
-          <span className="brand-name">ترجمة مباشرة</span>
-          <span className="brand-sub">للمستمع</span>
+          <span className="brand-name">{t.brandName}</span>
+          <span className="brand-sub">{t.brandSub}</span>
         </span>
       </Link>
-      <Link to="/host" className="btn btn-ghost btn-sm">
-        <IconMic size={16} />
-        <span>أنا محاضر</span>
-      </Link>
+      <div className="topbar-actions">
+        <select
+          className="lang-select"
+          aria-label={t.uiLangLabel}
+          title={t.uiLangLabel}
+          value={uiLang}
+          onChange={(e) => onUiLangChange(e.target.value as UiLang)}
+        >
+          {UI_LANGS.map((lang) => (
+            <option key={lang} value={lang} lang={lang}>
+              {uiLangOption(lang)?.nativeLabel ?? lang}
+            </option>
+          ))}
+        </select>
+        <Link to="/host" className="btn btn-ghost btn-sm">
+          <IconMic size={16} />
+          <span>{t.hostLink}</span>
+        </Link>
+      </div>
     </header>
+  );
+}
+
+function TargetLangChips({
+  value,
+  onChange,
+  label,
+}: {
+  value: TargetLang;
+  onChange: (lang: TargetLang) => void;
+  label: string;
+}) {
+  return (
+    <div className="chips" role="radiogroup" aria-label={label}>
+      {TARGET_LANGS.map((lang) => {
+        const selected = value === lang.id;
+        return (
+          <button
+            key={lang.id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            lang={lang.id}
+            dir={targetLangDir(lang.id)}
+            className={`chip-option${selected ? ' is-selected' : ''}`}
+            onClick={() => onChange(lang.id)}
+          >
+            <span className="chip-option-ar">{lang.nativeLabel}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
 /**
  * /join?room=CODE — listener flow.
- * Validate the room -> lobby with mode picker (tap unlocks audio) -> live
- * session with captions feed, synthesized audio and live mode switching.
+ * Validate the room -> lobby with target language + mode pickers (tap unlocks
+ * audio) -> live session with localized captions/audio and live mode/language
+ * switching. The listener UI can be Arabic, English, German or Hebrew.
  */
 export default function JoinPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const rawRoom = searchParams.get('room') ?? '';
   const code = normalizeRoomCode(rawRoom);
+
+  const [uiLang, setUiLang] = useState<UiLang>(initialUiLang);
+  const t = LISTENER_STRINGS[uiLang];
 
   const [reloadNonce, setReloadNonce] = useState(0);
   const [phase, setPhase] = useState<Phase>('loading');
@@ -155,13 +251,14 @@ export default function JoinPage() {
 
   const [mode, setMode] = useState<ListenerMode>(initialMode);
   const modeRef = useRef<ListenerMode>(mode);
-  const [joined, setJoined] = useState<{ mode: ListenerMode } | null>(null);
+  const [targetLang, setTargetLang] = useState<TargetLang>(initialTargetLang);
+  const targetLangRef = useRef<TargetLang>(targetLang);
+  const [joined, setJoined] = useState<{ mode: ListenerMode; lang: TargetLang } | null>(null);
   const joinedRef = useRef(false);
 
   const [endedKind, setEndedKind] = useState<EndedKind>('host-ended');
-  const [endedDetail, setEndedDetail] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<FetchErrorKind>('generic');
+  const [noticeKey, setNoticeKey] = useState<NoticeKey | null>(null);
 
   const playerRef = useRef<PcmPlayer | null>(null);
   const ttsRef = useRef<BrowserTts | null>(null);
@@ -170,18 +267,30 @@ export default function JoinPage() {
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const audioOutRateRef = useRef(AUDIO_OUT_SAMPLE_RATE);
 
+  // Reflect the listener UI language on <html lang/dir> and the document title.
+  useEffect(() => {
+    const root = document.documentElement;
+    const prevLang = root.lang;
+    const prevDir = root.dir;
+    root.lang = uiLang;
+    root.dir = uiLangDir(uiLang);
+    document.title = t.pageTitle;
+    return () => {
+      root.lang = prevLang || 'ar';
+      root.dir = prevDir || 'rtl';
+    };
+  }, [uiLang, t.pageTitle]);
+
   // ------------------------------------------------------- room validation
 
   useEffect(() => {
     if (!code) {
       setInfo(null);
-      setErrorMsg(null);
       return;
     }
     const controller = new AbortController();
     let cancelled = false;
     updatePhase('loading');
-    setErrorMsg(null);
     setInfo(null);
     setCaptions([]);
     setJoined(null);
@@ -196,13 +305,12 @@ export default function JoinPage() {
         clientTtsRef.current = cfg.providers.tts === 'browser';
         setInfo(sessionInfo);
         if (sessionInfo.status === 'not_found') {
-          setErrorMsg('لم نعثر على جلسة بهذا الرمز. تأكّد من الرمز أو اطلب من المحاضر رابط الدعوة.');
+          setErrorKind('notFound');
           updatePhase('error');
           return;
         }
         if (sessionInfo.status === 'ended') {
           setEndedKind('already-ended');
-          setEndedDetail(null);
           updatePhase('ended');
           return;
         }
@@ -214,7 +322,13 @@ export default function JoinPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
-        setErrorMsg(describeError(err));
+        if (err instanceof ApiError && (err.status === 404 || err.code === 'not_found')) {
+          setErrorKind('notFound');
+        } else if (err instanceof ApiError && err.code === 'network') {
+          setErrorKind('network');
+        } else {
+          setErrorKind('generic');
+        }
         updatePhase('error');
       });
 
@@ -250,27 +364,25 @@ export default function JoinPage() {
   // -------------------------------------------------------------- lifecycle
 
   const finishEnded = useCallback(
-    (kind: EndedKind, detail: string | null) => {
+    (kind: EndedKind) => {
       if (phaseRef.current === 'ended') return;
       playerRef.current?.clear();
       ttsRef.current?.cancel();
       updatePhase('ended');
       setEndedKind(kind);
-      setEndedDetail(detail);
       setJoined(null);
       joinedRef.current = false;
-      setNotice(null);
+      setNoticeKey(null);
       setGraceSeconds(undefined);
     },
     [updatePhase],
   );
 
-  function relayUrlFor(target: { room: string; role: 'listener'; mode: ListenerMode }): string {
-    return relayWsUrl(target);
-  }
-
   const relayUrl = useMemo(
-    () => (joined && code ? relayUrlFor({ room: code, role: 'listener', mode: joined.mode }) : null),
+    () =>
+      joined && code
+        ? relayWsUrl({ room: code, role: 'listener', mode: joined.mode, lang: joined.lang })
+        : null,
     [joined, code],
   );
 
@@ -286,8 +398,11 @@ export default function JoinPage() {
     if (!modeHasAudio(modeRef.current)) return;
     if (phaseRef.current !== 'live' && phaseRef.current !== 'joining') return;
     if (!BrowserTts.isSupported()) return;
+    const lang = targetLangRef.current;
+    const text = translationFor(caption, lang);
+    if (!text) return;
     if (!ttsRef.current) ttsRef.current = new BrowserTts();
-    ttsRef.current.speak(caption.arabic, caption.dialect);
+    ttsRef.current.speak(text, { targetLang: lang, dialect: caption.dialect });
   }
 
   function onEvent(ev: ServerEvent, socket: ReconnectingSocket): void {
@@ -311,11 +426,12 @@ export default function JoinPage() {
           );
         }
         if (ev.clientTts && !BrowserTts.isSupported()) {
-          setNotice('متصفحك لا يدعم تحويل النص إلى صوت؛ ستعمل الترجمة النصية فقط.');
+          setNoticeKey('ttsUnsupported');
         }
         if (phaseRef.current === 'joining' || phaseRef.current === 'live') updatePhase('live');
-        // The server keeps the mode per socket; make sure it matches our latest choice.
+        // The server keeps the mode and language per socket; make sure they match our latest choice.
         socket.sendJson({ type: 'set-mode', mode: modeRef.current });
+        socket.sendJson({ type: 'set-lang', lang: targetLangRef.current });
         break;
       case 'caption': {
         const isNew = ev.id > lastCaptionIdRef.current;
@@ -337,33 +453,25 @@ export default function JoinPage() {
       case 'status':
         setLiveStatus(ev.status);
         setGraceSeconds(ev.status === 'host-disconnected' ? ev.graceSeconds : undefined);
-        if (ev.status === 'live') setNotice(null);
+        if (ev.status === 'live') setNoticeKey(null);
         break;
       case 'mode-ack':
+      case 'lang-ack':
       case 'hello':
         break;
       case 'room-ended':
-        finishEnded(
-          ev.reason,
-          ev.reason === 'host-ended'
-            ? 'أنهى المحاضر الجلسة. شكرًا لمتابعتك.'
-            : endedMessage(ev.reason, null),
-        );
+        finishEnded(ev.reason);
         break;
       case 'error':
-        if (ev.code === 'room_ended') finishedFromServer('host-ended', 'انتهت هذه الجلسة.');
-        else if (ev.code === 'room_full') finishedFromServer('room-full', 'بلغت الجلسة الحد الأقصى لعدد المستمعين. حاول بعد قليل.');
-        else if (ev.code === 'room_not_found') finishedFromServer('not-found', 'لم نعثر على هذه الجلسة. ربما انتهت.');
-        else if (ev.code === 'rate_limited') setNotice('أُرسلت رسائل كثيرة في وقت قصير. انتظر لحظة ثم أعد المحاولة.');
-        else setNotice('حدث خطأ غير متوقع أثناء البث.');
+        if (ev.code === 'room_ended') finishEnded('host-ended');
+        else if (ev.code === 'room_full') finishEnded('room-full');
+        else if (ev.code === 'room_not_found') finishEnded('not-found');
+        else if (ev.code === 'rate_limited') setNoticeKey('rateLimited');
+        else setNoticeKey('genericStreamError');
         break;
       default:
         break;
     }
-  }
-
-  function finishedFromServer(kind: EndedKind, detail: string): void {
-    finishEnded(kind, detail);
   }
 
   function onState(state: RelayConnState, stateInfo: RelayStateInfo | undefined, socket: ReconnectingSocket): void {
@@ -372,24 +480,20 @@ export default function JoinPage() {
     if (current === 'lobby' || current === 'loading' || current === 'error' || current === 'ended') return;
 
     if (state === 'open') {
-      // Re-apply the local mode after every (re)connect.
+      // Re-apply the local mode and language after every (re)connect.
       socket.sendJson({ type: 'set-mode', mode: modeRef.current });
+      socket.sendJson({ type: 'set-lang', lang: targetLangRef.current });
     } else if (state === 'reconnecting') {
       playerRef.current?.clear();
       ttsRef.current?.cancel();
     } else if (state === 'fatal') {
       const closeCode = stateInfo?.closeCode ?? 0;
-      if (closeCode === WS_CLOSE.ROOM_FULL) {
-        finishEnded('room-full', 'بلغت الجلسة الحد الأقصى لعدد المستمعين. حاول بعد قليل.');
-      } else if (closeCode === WS_CLOSE.ROOM_NOT_FOUND) {
-        finishEnded('not-found', 'لم نعثر على الجلسة. ربما انتهت أو أُعيد تشغيل الخادم.');
-      } else if (closeCode === WS_CLOSE.ROOM_ENDED) {
-        finishEnded('host-ended', 'انتهت هذه الجلسة.');
-      } else {
-        finishEnded('lost', 'رفض الخادم الاتصال بهذه الجلسة. أعد المحاولة أو اطلب رمزًا جديدًا.');
-      }
+      if (closeCode === WS_CLOSE.ROOM_FULL) finishEnded('room-full');
+      else if (closeCode === WS_CLOSE.ROOM_NOT_FOUND) finishEnded('not-found');
+      else if (closeCode === WS_CLOSE.ROOM_ENDED) finishEnded('host-ended');
+      else finishEnded('lost');
     } else if (state === 'closed') {
-      finishEnded('host-ended', 'أُغلقت الجلسة.');
+      finishEnded('host-ended');
     }
   }
 
@@ -407,15 +511,33 @@ export default function JoinPage() {
 
   // ---------------------------------------------------------------- actions
 
+  function handleUiLangChange(next: UiLang): void {
+    setUiLang(next);
+    writeStored(LS_UI_LANG, next);
+  }
+
   function pickMode(next: ListenerMode): void {
     modeRef.current = next;
     setMode(next);
     writeStored(LS_MODE, next);
   }
 
+  function changeTargetLang(next: TargetLang): void {
+    if (next === targetLangRef.current) return;
+    targetLangRef.current = next;
+    setTargetLang(next);
+    writeStored(LS_LANG, next);
+    ttsRef.current?.cancel();
+    setNoticeKey(null);
+    if (joinedRef.current) {
+      const sent = relaySocketRef.current?.sendJson({ type: 'set-lang', lang: next }) ?? false;
+      if (!sent && phaseRef.current === 'live') setNoticeKey('langSwitchDelayed');
+    }
+  }
+
   function handleJoin(): void {
     if (phaseRef.current !== 'lobby') return;
-    setNotice(null);
+    setNoticeKey(null);
     // Unlock audio inside the tap: iOS only lets an AudioContext start from a gesture.
     if (modeHasAudio(modeRef.current)) {
       let player = playerRef.current;
@@ -426,9 +548,8 @@ export default function JoinPage() {
       void player.resume();
     }
     joinedRef.current = true;
-    setEndedDetail(null);
     updatePhase('joining');
-    setJoined({ mode: modeRef.current });
+    setJoined({ mode: modeRef.current, lang: targetLangRef.current });
   }
 
   function changeMode(next: ListenerMode): void {
@@ -436,7 +557,7 @@ export default function JoinPage() {
     modeRef.current = next;
     setMode(next);
     writeStored(LS_MODE, next);
-    setNotice(null);
+    setNoticeKey(null);
     if (modeHasAudio(next)) {
       let player = playerRef.current;
       if (!player) {
@@ -450,7 +571,7 @@ export default function JoinPage() {
     }
     const sent = relaySocketRef.current?.sendJson({ type: 'set-mode', mode: next }) ?? false;
     if (!sent && phaseRef.current === 'live') {
-      setNotice('سيتأخر تبديل الوضع حتى يعود الاتصال بالخادم.');
+      setNoticeKey('modeSwitchDelayed');
     }
   }
 
@@ -473,12 +594,16 @@ export default function JoinPage() {
     ttsRef.current?.cancel();
     setJoined(null);
     joinedRef.current = false;
-    setNotice(null);
-    setEndedDetail(null);
+    setNoticeKey(null);
     navigate('/join');
   }
 
   // ---------------------------------------------------------------- renders
+
+  const targetLabel = targetLangLabelFor(targetLang, uiLang);
+  const sourceLabel = sourceLangLabelFor(settings.sourceLang, uiLang);
+  const uiDigitsSign = uiLang === 'ar' ? 'أ' : 'A';
+  const codeFormLabels = { label: t.codeFormLabel, button: t.codeFormButton, error: t.codeFormError };
 
   let body: ReactNode;
 
@@ -488,45 +613,37 @@ export default function JoinPage() {
         <div className="center-icon">
           <IconHeadphones size={28} />
         </div>
-        <h1 className="card-heading">انضم إلى جلسة ترجمة</h1>
-        <p className="page-lead">
-          أدخل رمز الجلسة المكوّن من ستة أحرف، أو امسح رمز QR الذي يعرضه المحاضر على شاشته.
-        </p>
+        <h1 className="card-heading">{t.joinTitle}</h1>
+        <p className="page-lead">{t.joinLead}</p>
         {rawRoom && rawRoom.trim() !== '' ? (
           <p className="field-error" role="alert">
-            الرمز «{rawRoom.trim().slice(0, 16)}» غير صالح: الرمز يتكوّن من ٦ أحرف أو أرقام (بدون 0 أو 1 أو O أو I أو L).
+            {tpl(t.invalidCode, { code: rawRoom.trim().slice(0, 16) })}
           </p>
         ) : null}
-        <RoomCodeForm autoFocus />
-        <p className="field-hint center">
-          لا تحتاج إلى تثبيت أي تطبيق — يعمل من المتصفح مباشرة.
-        </p>
+        <RoomCodeForm autoFocus labels={codeFormLabels} />
+        <p className="field-hint center">{t.noInstallHint}</p>
       </section>
     );
   } else if (phase === 'loading') {
     body = (
       <section className="card center-card" aria-busy="true">
         <span className="spinner spinner-lg" aria-hidden="true" />
-        <p>جارٍ التحقق من الجلسة…</p>
+        <p>{t.verifying}</p>
       </section>
     );
   } else if (phase === 'error') {
     body = (
       <>
-        <Banner
-          tone="error"
-          title="تعذّر العثور على الجلسة"
-          detail={errorMsg ?? 'تحقّق من الرمز أو من اتصالك بالإنترنت.'}
-        />
+        <Banner tone="error" title={t.notFoundTitle} detail={fetchErrorDetail(errorKind, t)} />
         <section className="card stack-md">
-          <h2 className="card-title">جرّب رمزًا آخر</h2>
-          <RoomCodeForm />
+          <h2 className="card-title">{t.tryAnotherTitle}</h2>
+          <RoomCodeForm labels={codeFormLabels} />
           <button
             type="button"
             className="btn btn-ghost btn-sm"
             onClick={() => setReloadNonce((n) => n + 1)}
           >
-            إعادة المحاولة بالرمز الحالي ({code})
+            {tpl(t.retryCurrent, { code })}
           </button>
         </section>
       </>
@@ -537,19 +654,19 @@ export default function JoinPage() {
         <div className={`ended-icon${endedKind === 'host-ended' || endedKind === 'already-ended' ? '' : ' is-warn'}`}>
           <IconHeadphones size={26} />
         </div>
-        <h1>{endedTitle(endedKind)}</h1>
-        <p className="ended-reason">{endedMessage(endedKind, endedDetail)}</p>
+        <h1>{endedTitle(endedKind, t)}</h1>
+        <p className="ended-reason">{endedMessage(endedKind, t)}</p>
         {code ? (
           <p className="ended-meta">
-            رمز الجلسة: <strong dir="ltr">{code}</strong>
+            {t.endedSessionCode} <strong dir="ltr">{code}</strong>
           </p>
         ) : null}
         <div className="ended-actions">
           <button type="button" className="btn btn-primary btn-lg" onClick={tryAnotherCode}>
-            الانضمام برمز آخر
+            {t.joinAnother}
           </button>
           <Link to="/" className="btn btn-ghost btn-lg">
-            العودة للرئيسية
+            {t.backHome}
           </Link>
         </div>
       </section>
@@ -561,43 +678,55 @@ export default function JoinPage() {
         <div className="room-head">
           <span className="eyebrow">
             <span className="status-dot-live" />
-            جلسة مباشرة
+            {t.liveSessionEyebrow}
           </span>
-          <h1 className="card-heading">{hostName ? `جلسة ${hostName}` : 'جلسة ترجمة مباشرة'}</h1>
+          <h1 className="card-heading">
+            {hostName ? tpl(t.sessionWithHost, { name: hostName }) : t.liveSessionTitle}
+          </h1>
           <div className="room-meta">
             <span className="chip chip-teal">
               <IconGlobe size={14} />
-              من {sourceLangLabel(settings.sourceLang)} إلى العربية
+              {tpl(t.fromTo, { source: sourceLabel, target: targetLabel })}
             </span>
             <span className="chip">
               <IconBook size={14} />
-              {dialectLabel(settings.dialect)}
+              {dialectLabelFor(settings.dialect, uiLang)}
             </span>
             <span className="chip">
               <IconUsers size={14} />
-              {toArabicDigits(info0?.listeners ?? 0)} مستمع الآن
+              {tpl(t.listenersNow, { n: formatCount(info0?.listeners ?? 0, uiLang) })}
             </span>
-            {demoMode ? <span className="chip chip-amber">وضع تجريبي</span> : null}
+            {demoMode ? <span className="chip chip-amber">{t.demoMode}</span> : null}
           </div>
           <p className="code-hint">
-            رمز الجلسة: <strong dir="ltr">{code}</strong>
+            {t.codeLabel} <strong dir="ltr">{code}</strong>
           </p>
         </div>
 
         <div className="field">
-          <span className="field-label">كيف تريد المتابعة؟</span>
-          <ModeCards value={mode} onChange={pickMode} />
-          <p className="field-hint">يمكنك تبديل الوضع في أي وقت أثناء الجلسة.</p>
+          <span className="field-label">{t.targetLangLabel}</span>
+          <TargetLangChips value={targetLang} onChange={changeTargetLang} label={t.targetLangLabel} />
+          <p className="field-hint">{t.targetLangHint}</p>
+        </div>
+
+        <div className="field">
+          <span className="field-label">{t.howFollow}</span>
+          <ModeCards
+            value={mode}
+            onChange={pickMode}
+            uiLang={uiLang}
+            modeTexts={MODE_TEXTS[uiLang]}
+            cardsAriaLabel={t.modeCardsAria}
+          />
+          <p className="field-hint">{t.modeSwitchHint}</p>
         </div>
 
         <button type="button" className="btn btn-primary btn-lg btn-block" onClick={handleJoin}>
           <IconPlay size={18} />
-          انضم الآن
+          {t.joinNow}
         </button>
         <p className="field-hint center">
-          {modeHasAudio(mode)
-            ? 'اضغط «انضم الآن» لتفعيل الصوت — استخدم السماعات إن أمكن.'
-            : 'وضع النص فقط لا يحتاج إلى إذن الصوت.'}
+          {modeHasAudio(mode) ? t.audioUnlockHint : t.textOnlyHint}
         </p>
       </section>
     );
@@ -614,69 +743,93 @@ export default function JoinPage() {
             </span>
             <span className={`status-pill ${liveStatus === 'live' ? 'is-live' : 'is-warn'}`}>
               <span className="status-dot" />
-              {phase === 'joining' ? 'جارٍ الانضمام…' : liveStatus === 'live' ? 'مباشر' : 'المحاضر غير متصل'}
+              {phase === 'joining' ? t.joining : liveStatus === 'live' ? t.live : t.hostOffline}
             </span>
-            {demoMode ? <span className="pill pill-amber">وضع تجريبي</span> : null}
+            {demoMode ? <span className="pill pill-amber">{t.demoMode}</span> : null}
           </div>
           <div className="listener-head-actions">
             <span className="pill">
               <IconUsers size={14} />
-              {toArabicDigits(listeners)}
+              {formatCount(listeners, uiLang)}
             </span>
+            <select
+              className="lang-select"
+              aria-label={t.targetLangLabel}
+              title={t.targetLangLabel}
+              value={targetLang}
+              onChange={(e) => changeTargetLang(e.target.value as TargetLang)}
+            >
+              {TARGET_LANGS.map((lang) => (
+                <option key={lang.id} value={lang.id} lang={lang.id}>
+                  {lang.nativeLabel}
+                </option>
+              ))}
+            </select>
             <button type="button" className="btn btn-ghost btn-sm" onClick={leave}>
               <IconLeave size={16} />
-              مغادرة
+              {t.leave}
             </button>
           </div>
         </div>
 
         {phase === 'joining' && connected ? (
-          <Banner tone="info" spinner title="جارٍ الانضمام إلى الجلسة…" />
+          <Banner tone="info" spinner title={t.joiningBanner} />
         ) : null}
         {relay.state === 'reconnecting' ? (
-          <Banner
-            tone="warn"
-            spinner
-            title="انقطع الاتصال — جارٍ إعادة المحاولة"
-            detail="سيُستأنف البث تلقائيًا بمجرد عودة الشبكة."
-          />
+          <Banner tone="warn" spinner title={t.reconnectingTitle} detail={t.reconnectingDetail} />
         ) : null}
         {liveStatus === 'host-disconnected' && phase === 'live' && relay.state === 'open' ? (
           <Banner
             tone="warn"
-            title="انقطع اتصال المحاضر مؤقتًا"
+            title={t.hostDisconnectedTitle}
             detail={
               graceSeconds
-                ? `ننتظر عودة المحاضر خلال ${toArabicDigits(graceSeconds)} ثانية تقريبًا…`
-                : 'ننتظر عودة المحاضر…'
+                ? tpl(t.waitingHostSeconds, { seconds: formatCount(graceSeconds, uiLang) })
+                : t.waitingHost
             }
           />
         ) : null}
-        {notice ? (
-          <Banner tone="warn" title="تنبيه" detail={notice}>
-            <button type="button" className="banner-action" onClick={() => setNotice(null)}>
-              إخفاء
+        {noticeKey ? (
+          <Banner tone="warn" title={t.noticeTitle} detail={t[noticeKey]}>
+            <button type="button" className="banner-action" onClick={() => setNoticeKey(null)}>
+              {t.dismiss}
             </button>
           </Banner>
         ) : null}
 
         <div className="listener-mode-bar">
-          <ModeSegmented value={mode} onChange={changeMode} />
+          <ModeSegmented
+            value={mode}
+            onChange={changeMode}
+            uiLang={uiLang}
+            modeTexts={MODE_TEXTS[uiLang]}
+            segmentedAriaLabel={t.modeSegmentedAria}
+          />
         </div>
 
         {showCaptions ? (
-          <section className="listener-feed" aria-label="الترجمة الفورية">
+          <section className="listener-feed" aria-label={t.captionsSectionAria}>
             <div className="feed-toolbar">
               <span className="feed-toolbar-title">
                 <IconCaptions size={16} />
-                الترجمة العربية المباشرة
+                {tpl(t.captionsToolbarTitle, { lang: targetLabel })}
               </span>
-              <div className="font-controls" role="group" aria-label="حجم خط الترجمة">
-                <button type="button" className="icon-btn" onClick={() => changeFont(-2)} aria-label="تصغير خط الترجمة">
-                  أ−
+              <div className="font-controls" role="group" aria-label={t.fontGroupAria}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => changeFont(-2)}
+                  aria-label={t.fontSmallerAria}
+                >
+                  {uiDigitsSign}−
                 </button>
-                <button type="button" className="icon-btn" onClick={() => changeFont(2)} aria-label="تكبير خط الترجمة">
-                  أ+
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => changeFont(2)}
+                  aria-label={t.fontLargerAria}
+                >
+                  {uiDigitsSign}+
                 </button>
               </div>
             </div>
@@ -684,25 +837,32 @@ export default function JoinPage() {
               captions={captions}
               fontSize={fontSize}
               showSource={false}
-              emptyTitle={phase === 'joining' ? 'جارٍ الاتصال بالجلسة…' : 'بانتظار بدء الكلام…'}
+              targetLang={targetLang}
+              locale={uiLang}
+              labels={{
+                aria: t.captionsAria,
+                jump: t.latestCaption,
+                textOnly: t.textOnlyChip,
+                untranslated: t.untranslatedChip,
+              }}
+              langLabel={(langCode) =>
+                langCode && langCode !== 'auto' ? sourceLangLabelFor(langCode, uiLang) : null
+              }
+              emptyTitle={phase === 'joining' ? t.emptyJoining : t.emptyWaiting}
               emptyHint={
                 modeHasAudio(mode)
-                  ? 'ستظهر الترجمة المكتوبة هنا، وستسمع الصوت العربي في الوقت نفسه.'
-                  : 'ستظهر الترجمة المكتوبة هنا فور بدء المحاضر بالكلام.'
+                  ? tpl(t.emptyHintAudio, { lang: targetLabel })
+                  : t.emptyHintText
               }
             />
           </section>
         ) : (
-          <section className="listener-audio-only" aria-label="البث الصوتي">
+          <section className="listener-audio-only" aria-label={t.audioSectionAria}>
             <div className="audio-orb" aria-hidden="true">
               <IconVolume size={34} />
             </div>
-            <h2>{mode === 'audio_only' ? 'تستمع الآن إلى الترجمة الصوتية' : 'الترجمة الصوتية جاهزة'}</h2>
-            <p className="field-hint">
-              {mode === 'audio_only'
-                ? 'الوضع الحالي «صوت فقط». بدّل إلى «صوت + نص» لرؤية الترجمة المكتوبة أيضًا.'
-                : 'بدّل إلى «صوت + نص» أو «نص فقط» لرؤية الترجمة المكتوبة.'}
-            </p>
+            <h2>{mode === 'audio_only' ? t.audioOnlyNow : t.audioReady}</h2>
+            <p className="field-hint">{mode === 'audio_only' ? t.audioOnlyHint : t.audioReadyHint}</p>
           </section>
         )}
       </div>
@@ -711,7 +871,7 @@ export default function JoinPage() {
 
   return (
     <div className={`page page-join phase-${phase}`}>
-      <JoinTopBar />
+      <JoinTopBar t={t} uiLang={uiLang} onUiLangChange={handleUiLangChange} />
       <main className={phase === 'joining' || phase === 'live' ? 'join-main container-narrow' : 'container-narrow stack-lg'}>
         {body}
       </main>

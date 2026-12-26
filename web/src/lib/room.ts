@@ -2,11 +2,13 @@ import {
   SOURCE_LANGS,
   TARGET_DIALECTS,
   normalizeRoomCode,
+  targetLangDir,
   type CaptionEvent,
   type DialectOption,
   type LanguageOption,
   type SourceLang,
   type TargetDialect,
+  type TargetLang,
 } from '@assembly/shared';
 
 /** Builds the shareable listener link for a room. */
@@ -41,6 +43,18 @@ export function detectedLangLabel(code: string | undefined): string | null {
   if (!code) return null;
   const opt = SOURCE_LANGS.find((l) => l.code === code);
   return opt && opt.code !== 'auto' ? opt.labelAr : null;
+}
+
+/** Translation of a caption for the requested target language ('' when unavailable). */
+export function translationFor(caption: Pick<CaptionEvent, 'arabic' | 'translations'>, lang: TargetLang): string {
+  const fromMap = caption.translations?.[lang];
+  if (fromMap) return fromMap;
+  return lang === 'ar' ? (caption.arabic ?? '') : '';
+}
+
+/** Text direction for a target language (Arabic and Hebrew are RTL). */
+export function captionDirection(lang: TargetLang): 'rtl' | 'ltr' {
+  return targetLangDir(lang);
 }
 
 /**

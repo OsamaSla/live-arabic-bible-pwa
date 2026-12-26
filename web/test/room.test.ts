@@ -6,9 +6,9 @@ import {
   dialectLabel,
   dialectOption,
   joinUrlFor,
-  mergeCaptions,
   sourceLangLabel,
   sourceLangOption,
+  mergeCaptions,
 } from '../src/lib/room';
 import { dbToLevel, floatToPcm16, pcm16ToFloat, rmsDb } from '../src/lib/audio/pcm';
 import { modeHasAudio, modeHasCaptions } from '../src/lib/mode';
@@ -20,6 +20,7 @@ function cap(id: number, arabic = `نص ${id}`): CaptionEvent {
     id,
     source: `source ${id}`,
     arabic,
+    translations: { ar: arabic },
     dialect: 'msa',
     ts: 1_700_000_000_000 + id * 1000,
     audio: true,

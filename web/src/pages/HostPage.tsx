@@ -245,10 +245,10 @@ export default function HostPage() {
   }, [hostName, settings, listeners]);
 
   /** Creates (once) the host-side Web Speech recognition helper. */
-  function ensureBrowserStt(source: SourceLang): BrowserStt | null {
+  function ensureBrowserStt(source: SourceLang, dialect: TargetDialect): BrowserStt | null {
     if (sttRef.current) return sttRef.current;
     if (!BrowserStt.isSupported()) return null;
-    const stt = new BrowserStt(recognitionLangForSource(source), {
+    const stt = new BrowserStt(recognitionLangForSource(source, dialect), {
       onFinal: (text) => {
         const language = languageCodeForRecognition(stt.lang);
         relaySocketRef.current?.sendJson({ type: 'transcript', text, ...(language ? { language } : {}) });
@@ -450,7 +450,7 @@ export default function HostPage() {
       captureRef.current?.setPaused(pausedRef.current);
       if (clientSttRef.current) {
         if (pausedRef.current) stopBrowserStt();
-        else ensureBrowserStt(settings.sourceLang)?.start();
+        else ensureBrowserStt(settings.sourceLang, settings.dialect)?.start();
       }
       if (endingRef.current) finishSession('host-ended');
     } else if (state === 'connecting' || state === 'reconnecting') {
@@ -481,8 +481,8 @@ export default function HostPage() {
         clientSttRef.current = ev.clientStt;
         if (ev.clientStt) {
           if (phaseRef.current === 'studio' && !pausedRef.current) {
-            const stt = ensureBrowserStt(ev.settings.sourceLang);
-            stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang));
+            const stt = ensureBrowserStt(ev.settings.sourceLang, ev.settings.dialect);
+            stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang, ev.settings.dialect));
             stt?.start();
           }
         } else {
@@ -500,7 +500,9 @@ export default function HostPage() {
       case 'settings':
         setSettings(ev.settings);
         if (clientSttRef.current) {
-          ensureBrowserStt(ev.settings.sourceLang)?.setLanguage(recognitionLangForSource(ev.settings.sourceLang));
+          ensureBrowserStt(ev.settings.sourceLang, ev.settings.dialect)?.setLanguage(
+            recognitionLangForSource(ev.settings.sourceLang, ev.settings.dialect),
+          );
         }
         break;
       case 'glossary':
@@ -615,7 +617,7 @@ export default function HostPage() {
 
     // Start browser speech recognition inside the tap's user activation when configured.
     if (useBrowserStt) {
-      ensureBrowserStt(sourceLang)?.start();
+      ensureBrowserStt(sourceLang, dialect)?.start();
     } else {
       stopBrowserStt();
     }
@@ -779,7 +781,9 @@ export default function HostPage() {
   function applySettings(next: SessionSettings): void {
     setSettings(next);
     if (clientSttRef.current) {
-      ensureBrowserStt(next.sourceLang)?.setLanguage(recognitionLangForSource(next.sourceLang));
+      ensureBrowserStt(next.sourceLang, next.dialect)?.setLanguage(
+        recognitionLangForSource(next.sourceLang, next.dialect),
+      );
     }
     const sent = relaySocketRef.current?.sendJson({ type: 'update-settings', settings: next }) ?? false;
     if (!sent) setNotice('سيتعذّر تطبيق التغيير الآن لأن الاتصال غير مستقر؛ ستُعتمد إعدادات الجلسة الحالية.');
@@ -808,7 +812,7 @@ export default function HostPage() {
     else recorderRef.current?.resume();
     if (clientSttRef.current) {
       if (next) stopBrowserStt();
-      else if (relay.state === 'open') ensureBrowserStt(settings.sourceLang)?.start();
+      else if (relay.state === 'open') ensureBrowserStt(settings.sourceLang, settings.dialect)?.start();
     }
     if (next) setLevel(0);
   }
@@ -969,13 +973,25 @@ export default function HostPage() {
             </div>
 
             <div className="field">
-              <span className="field-label">اللهجة العربية للترجمة</span>
+              <span className="field-label">
+                {sourceLang === 'ar' ? 'لهجة المتحدث العربية (للتعرّف على الكلام)' : 'اللهجة العربية للترجمة'}
+              </span>
               <DialectChips value={dialect} onChange={setDialect} disabled={starting} />
               <p className="field-hint field-hint-icon">
                 <IconBook size={15} />
                 <span>
-                  عند اقتباس آيات الكتاب المقدس تُقدَّم صياغة ترجمة فان دايك على أسلوب اللهجة، وبقية الكلام
-                  يُترجم بأسلوب اللهجة المختارة. الفصحى هي الافتراضي الأوضح للجميع.
+                  {sourceLang === 'ar' ? (
+                    <>
+                      عند تحدّث المحاضر بالعربية يُستخدم هذا الاختيار لضبط التعرّف على الكلام (فصحى/خليجي ← ar-SA،
+                      مصري ← ar-EG، شامي ← ar-LB، مغاربي ← ar-MA). كل مستمع يختار لغة الترجمة التي يريدها: العربية
+                      أو الإنجليزية أو الألمانية أو العبرية.
+                    </>
+                  ) : (
+                    <>
+                      عند اقتباس آيات الكتاب المقدس تُقدَّم صياغة ترجمة فان دايك على أسلوب اللهجة، وبقية الكلام
+                      يُترجم بأسلوب اللهجة المختارة. الفصحى هي الافتراضي الأوضح للجميع.
+                    </>
+                  )}
                 </span>
               </p>
             </div>

@@ -1,22 +1,46 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { CaptionEvent } from '@assembly/shared';
-import { detectedLangLabel } from '../lib/room';
+import { targetLangDir, type CaptionEvent, type TargetLang } from '@assembly/shared';
+import { detectedLangLabel, translationFor } from '../lib/room';
 import { formatClock } from '../lib/format';
 import { IconCaptions } from './icons';
 
+export interface CaptionsFeedLabels {
+  aria: string;
+  jump: string;
+  textOnly: string;
+  untranslated: string;
+}
+
+const DEFAULT_LABELS: CaptionsFeedLabels = {
+  aria: 'الترجمة الفورية',
+  jump: 'أحدث الترجمة',
+  textOnly: 'نص فقط',
+  untranslated: 'النص الأصلي',
+};
+
 export interface CaptionsFeedProps {
   captions: readonly CaptionEvent[];
-  /** Arabic caption font size in px. */
+  /** Caption font size in px. */
   fontSize: number;
   /** Show the original-language line under each translation. */
   showSource?: boolean;
   emptyTitle: string;
   emptyHint?: string;
+  /** Which target language to display (default Arabic for the host studio). */
+  targetLang?: TargetLang;
+  /** Optional localized labels (listener UI); defaults are Arabic. */
+  labels?: CaptionsFeedLabels;
+  /** Optional localized label for a detected source language code. */
+  langLabel?: (code: string | undefined) => string | null;
+  /** Locale for caption timestamps (default 'ar'). */
+  locale?: string;
 }
 
 /**
- * RTL captions feed: newest at the bottom, auto-scrolls while the reader is
+ * Captions feed: newest at the bottom, auto-scrolls while the reader is
  * "pinned" near the end, and offers a jump-to-latest button otherwise.
+ * Direction follows the displayed target language (RTL for Arabic/Hebrew,
+ * LTR for English/German).
  */
 export function CaptionsFeed({
   captions,
@@ -24,6 +48,10 @@ export function CaptionsFeed({
   showSource = true,
   emptyTitle,
   emptyHint,
+  targetLang = 'ar',
+  labels = DEFAULT_LABELS,
+  langLabel,
+  locale = 'ar',
 }: CaptionsFeedProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
@@ -31,6 +59,7 @@ export function CaptionsFeed({
   const [following, setFollowing] = useState(true);
 
   const latestId = captions.length > 0 ? (captions[captions.length - 1]?.id ?? 0) : 0;
+  const targetDir = targetLangDir(targetLang);
 
   const scrollToLatest = (smooth: boolean) => {
     const el = scrollRef.current;
@@ -62,7 +91,7 @@ export function CaptionsFeed({
       pinnedRef.current = true;
       setFollowing(true);
     }
-  }, [latestId, captions.length]);
+  }, [latestId, captions.length, targetLang]);
 
   return (
     <div className="captions-wrap">
@@ -71,7 +100,7 @@ export function CaptionsFeed({
         ref={scrollRef}
         onScroll={handleScroll}
         aria-live="polite"
-        aria-label="الترجمة الفورية"
+        aria-label={labels.aria}
         tabIndex={0}
       >
         {captions.length === 0 ? (
@@ -86,13 +115,22 @@ export function CaptionsFeed({
           <ol className="captions-list">
             {captions.map((c) => {
               const isLatest = c.id === latestId;
-              const lang = detectedLangLabel(c.sourceLang);
+              const lang = (langLabel ?? detectedLangLabel)(c.sourceLang);
+              const translated = translationFor(c, targetLang);
+              const fallback = translated === '';
+              const text = fallback ? c.source : translated;
+              const textDir: 'rtl' | 'ltr' | 'auto' = fallback ? 'auto' : targetDir;
               return (
                 <li key={c.id} className={`cap-card${isLatest ? ' is-latest' : ''}`}>
-                  <p className="cap-ar" dir="rtl" lang="ar" style={{ fontSize: `${fontSize}px` }}>
-                    {c.arabic}
+                  <p
+                    className="cap-ar"
+                    dir={textDir}
+                    lang={fallback ? undefined : targetLang}
+                    style={{ fontSize: `${fontSize}px` }}
+                  >
+                    {text}
                   </p>
-                  {showSource ? (
+                  {showSource && !fallback ? (
                     <p
                       className="cap-src"
                       dir="auto"
@@ -103,8 +141,9 @@ export function CaptionsFeed({
                   ) : null}
                   <div className="cap-meta">
                     {lang ? <span className="chip chip-ghost">{lang}</span> : null}
-                    {c.audio === false ? <span className="chip chip-ghost">نص فقط</span> : null}
-                    <span className="cap-time">{formatClock(c.ts)}</span>
+                    {fallback ? <span className="chip chip-ghost">{labels.untranslated}</span> : null}
+                    {c.audio === false ? <span className="chip chip-ghost">{labels.textOnly}</span> : null}
+                    <span className="cap-time">{formatClock(c.ts, locale)}</span>
                   </div>
                 </li>
               );
@@ -117,9 +156,9 @@ export function CaptionsFeed({
           type="button"
           className="captions-jump"
           onClick={() => scrollToLatest(true)}
-          aria-label="الانتقال إلى أحدث ترجمة"
+          aria-label={labels.jump}
         >
-          أحدث الترجمة
+          {labels.jump}
         </button>
       ) : null}
     </div>

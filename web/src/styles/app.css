@@ -2711,3 +2711,41 @@ strong {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------------------------------------------------------------- language switcher */
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.lang-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lang-select:hover {
+  border-color: var(--border-strong);
+}
+
+.lang-select:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.lang-select option {
+  background: var(--surface);
+  color: var(--text);
+}
