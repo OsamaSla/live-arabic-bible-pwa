@@ -45,8 +45,20 @@ export function detectedLangLabel(code: string | undefined): string | null {
   return opt && opt.code !== 'auto' ? opt.labelAr : null;
 }
 
-/** Translation of a caption for the requested target language ('' when unavailable). */
-export function translationFor(caption: Pick<CaptionEvent, 'arabic' | 'translations'>, lang: TargetLang): string {
+/**
+ * Translation of a caption for the requested target language ('' when unavailable).
+ * For Arabic, a listener-chosen dialect variant is preferred and falls back to
+ * the default Arabic translation when no variant was produced for that dialect.
+ */
+export function translationFor(
+  caption: Pick<CaptionEvent, 'arabic' | 'translations' | 'arabicVariants'>,
+  lang: TargetLang,
+  dialect?: TargetDialect,
+): string {
+  if (lang === 'ar' && dialect) {
+    const variant = caption.arabicVariants?.[dialect];
+    if (variant) return variant;
+  }
   const fromMap = caption.translations?.[lang];
   if (fromMap) return fromMap;
   return lang === 'ar' ? (caption.arabic ?? '') : '';

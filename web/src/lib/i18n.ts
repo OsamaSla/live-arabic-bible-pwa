@@ -112,6 +112,8 @@ export interface ListenerStrings {
   codeLabel: string;
   targetLangLabel: string;
   targetLangHint: string;
+  targetDialectLabel: string;
+  targetDialectHint: string;
   howFollow: string;
   modeSwitchHint: string;
   joinNow: string;
@@ -154,6 +156,7 @@ export interface ListenerStrings {
   ttsUnsupported: string;
   modeSwitchDelayed: string;
   langSwitchDelayed: string;
+  dialectSwitchDelayed: string;
   rateLimited: string;
   genericStreamError: string;
   errorNetwork: string;
@@ -282,6 +285,8 @@ const AR: ListenerStrings = {
   codeLabel: 'رمز الجلسة:',
   targetLangLabel: 'لغة الترجمة',
   targetLangHint: 'اختر اللغة التي تريد قراءتها وسماعها. يمكنك تغييرها لاحقًا.',
+  targetDialectLabel: 'اللهجة العربية',
+  targetDialectHint: 'اختر أسلوب اللهجة العربية التي تريد قراءتها وسماعها. الفصحى هي الافتراضي.',
   howFollow: 'كيف تريد المتابعة؟',
   modeSwitchHint: 'يمكنك تبديل الوضع في أي وقت أثناء الجلسة.',
   joinNow: 'انضم الآن',
@@ -324,6 +329,7 @@ const AR: ListenerStrings = {
   ttsUnsupported: 'متصفحك لا يدعم تحويل النص إلى صوت؛ ستعمل الترجمة النصية فقط.',
   modeSwitchDelayed: 'سيتأخر تبديل الوضع حتى يعود الاتصال بالخادم.',
   langSwitchDelayed: 'سيتأخر تبديل اللغة حتى يعود الاتصال بالخادم.',
+  dialectSwitchDelayed: 'سيتأخر تبديل اللهجة حتى يعود الاتصال بالخادم.',
   rateLimited: 'أُرسلت رسائل كثيرة في وقت قصير. انتظر لحظة ثم أعد المحاولة.',
   genericStreamError: 'حدث خطأ غير متوقع أثناء البث.',
   errorNetwork: 'تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.',
@@ -381,6 +387,8 @@ const EN: ListenerStrings = {
   codeLabel: 'Session code:',
   targetLangLabel: 'Translation language',
   targetLangHint: 'Choose the language you want to read and hear. You can change it later.',
+  targetDialectLabel: 'Arabic dialect',
+  targetDialectHint: 'Choose the Arabic dialect style you want to read and hear. Modern Standard Arabic is the default.',
   howFollow: 'How do you want to follow?',
   modeSwitchHint: 'You can switch modes at any time during the session.',
   joinNow: 'Join now',
@@ -423,6 +431,7 @@ const EN: ListenerStrings = {
   ttsUnsupported: "Your browser doesn't support text-to-speech; written translation will still work.",
   modeSwitchDelayed: 'The mode change will apply once the connection to the server returns.',
   langSwitchDelayed: 'The language change will apply once the connection to the server returns.',
+  dialectSwitchDelayed: 'The dialect change will apply once the connection to the server returns.',
   rateLimited: 'Too many messages in a short time. Wait a moment and try again.',
   genericStreamError: 'An unexpected error occurred during the stream.',
   errorNetwork: "Couldn't reach the server. Check your internet connection and try again.",
@@ -480,6 +489,8 @@ const DE: ListenerStrings = {
   codeLabel: 'Sitzungscode:',
   targetLangLabel: 'Übersetzungssprache',
   targetLangHint: 'Wähle die Sprache, die du lesen und hören möchtest. Du kannst sie später ändern.',
+  targetDialectLabel: 'Arabischer Dialekt',
+  targetDialectHint: 'Wähle den arabischen Dialektstil, den du lesen und hören möchtest. Standardarabisch ist die Voreinstellung.',
   howFollow: 'Wie möchtest du teilnehmen?',
   modeSwitchHint: 'Du kannst den Modus jederzeit während der Sitzung wechseln.',
   joinNow: 'Jetzt beitreten',
@@ -522,6 +533,7 @@ const DE: ListenerStrings = {
   ttsUnsupported: 'Dein Browser unterstützt keine Sprachausgabe; die schriftliche Übersetzung funktioniert weiterhin.',
   modeSwitchDelayed: 'Der Moduswechsel wird übernommen, sobald die Verbindung zum Server wieder da ist.',
   langSwitchDelayed: 'Der Sprachwechsel wird übernommen, sobald die Verbindung zum Server wieder da ist.',
+  dialectSwitchDelayed: 'Der Dialektwechsel wird übernommen, sobald die Verbindung zum Server wieder da ist.',
   rateLimited: 'Zu viele Nachrichten in kurzer Zeit. Warte einen Moment und versuche es erneut.',
   genericStreamError: 'Beim Stream ist ein unerwarteter Fehler aufgetreten.',
   errorNetwork: 'Der Server ist nicht erreichbar. Prüfe deine Internetverbindung und versuche es erneut.',
@@ -579,6 +591,8 @@ const HE: ListenerStrings = {
   codeLabel: 'קוד המפגש:',
   targetLangLabel: 'שפת התרגום',
   targetLangHint: 'בחרו את השפה שבה תרצו לקרוא ולשמוע. אפשר לשנות אותה בהמשך.',
+  targetDialectLabel: 'ניב ערבי',
+  targetDialectHint: 'בחרו את סגנון הניב הערבי שבו תרצו לקרוא ולשמוע. ערבית ספרותית היא ברירת המחדל.',
   howFollow: 'כיצד תרצו להשתתף?',
   modeSwitchHint: 'אפשר להחליף מצב בכל שלב במהלך המפגש.',
   joinNow: 'הצטרפות עכשיו',
@@ -621,6 +635,7 @@ const HE: ListenerStrings = {
   ttsUnsupported: 'הדפדפן שלך לא תומך בהמרת טקסט לדיבור; התרגום הכתוב ימשיך לעבוד.',
   modeSwitchDelayed: 'החלפת המצב תיושם כשהחיבור לשרת יחזור.',
   langSwitchDelayed: 'החלפת השפה תיושם כשהחיבור לשרת יחזור.',
+  dialectSwitchDelayed: 'החלפת הניב תיושם כשהחיבור לשרת יחזור.',
   rateLimited: 'נשלחו יותר מדי הודעות בזמן קצר. המתינו רגע ונסו שוב.',
   genericStreamError: 'אירעה שגיאה בלתי צפויה במהלך השידור.',
   errorNetwork: 'לא ניתן להתחבר לשרת. בדקו את החיבור לאינטרנט ונסו שוב.',

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { targetLangDir, type CaptionEvent, type TargetLang } from '@assembly/shared';
+import { targetLangDir, type CaptionEvent, type TargetDialect, type TargetLang } from '@assembly/shared';
 import { detectedLangLabel, translationFor } from '../lib/room';
 import { formatClock } from '../lib/format';
 import { IconCaptions } from './icons';
@@ -28,6 +28,8 @@ export interface CaptionsFeedProps {
   emptyHint?: string;
   /** Which target language to display (default Arabic for the host studio). */
   targetLang?: TargetLang;
+  /** Arabic dialect variant to prefer when `targetLang === 'ar'` (falls back to default Arabic). */
+  arabicDialect?: TargetDialect;
   /** Optional localized labels (listener UI); defaults are Arabic. */
   labels?: CaptionsFeedLabels;
   /** Optional localized label for a detected source language code. */
@@ -49,6 +51,7 @@ export function CaptionsFeed({
   emptyTitle,
   emptyHint,
   targetLang = 'ar',
+  arabicDialect,
   labels = DEFAULT_LABELS,
   langLabel,
   locale = 'ar',
@@ -116,7 +119,7 @@ export function CaptionsFeed({
             {captions.map((c) => {
               const isLatest = c.id === latestId;
               const lang = (langLabel ?? detectedLangLabel)(c.sourceLang);
-              const translated = translationFor(c, targetLang);
+              const translated = translationFor(c, targetLang, arabicDialect);
               const fallback = translated === '';
               const text = fallback ? c.source : translated;
               const textDir: 'rtl' | 'ltr' | 'auto' = fallback ? 'auto' : targetDir;

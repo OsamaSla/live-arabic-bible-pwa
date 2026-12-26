@@ -4,7 +4,6 @@ import {
   DEFAULT_SETTINGS,
   REPORT_LIMITS,
   SOURCE_LANGS,
-  TARGET_DIALECT_IDS,
   WS_CLOSE,
   type CaptionEvent,
   type CreateSessionRequest,
@@ -47,12 +46,7 @@ import type { ReconnectingSocket, RelayConnState, RelayStateInfo } from '../lib/
 import { Banner } from '../components/Banner';
 import { CaptionsFeed } from '../components/CaptionsFeed';
 import { GlossaryEditor } from '../components/GlossaryEditor';
-import {
-  DialectChips,
-  DialectSelect,
-  SourceLangChips,
-  SourceLangSelect,
-} from '../components/Pickers';
+import { SourceLangChips, SourceLangSelect } from '../components/Pickers';
 import { QrPanel } from '../components/QrPanel';
 import {
   IconBook,
@@ -103,10 +97,11 @@ interface EndedInfo {
 
 const LS_NAME = 'lat.host.name';
 const LS_LANG = 'lat.host.sourceLang';
-const LS_DIALECT = 'lat.host.dialect';
 const LS_FONT = 'lat.fontSize';
 const LS_GLOSSARY = 'lat.host.glossary';
 const LS_RECORD = 'lat.host.record';
+/** Base Arabic dialect for captions/transcripts (listeners pick their own dialect). */
+const HOST_DIALECT: TargetDialect = 'msa';
 
 const DEFAULT_FONT = 24;
 const MIN_FONT = 16;
@@ -141,13 +136,6 @@ function initialSourceLang(): SourceLang {
     : DEFAULT_SETTINGS.sourceLang;
 }
 
-function initialDialect(): TargetDialect {
-  const stored = readStored(LS_DIALECT);
-  return stored && (TARGET_DIALECT_IDS as readonly string[]).includes(stored)
-    ? (stored as TargetDialect)
-    : DEFAULT_SETTINGS.dialect;
-}
-
 function initialFont(): number {
   const stored = Number(readStored(LS_FONT));
   return Number.isFinite(stored) && stored > 0 ? clampFont(stored) : DEFAULT_FONT;
@@ -173,8 +161,9 @@ function HostTopBar() {
 
 /**
  * /host — speaker studio.
- * Setup (language, dialect, optional sign-in) -> live studio (room code, QR,
- * captions, mic meter, pause, live language/dialect changes, end session).
+ * Setup (language, optional sign-in) -> live studio (room code, QR,
+ * captions, mic meter, pause, live language changes, end session).
+ * The Arabic translation dialect is chosen per listener on the join page.
  */
 export default function HostPage() {
   const [cfg, setCfg] = useState<PublicConfig | null>(null);
@@ -195,7 +184,6 @@ export default function HostPage() {
 
   const [hostName, setHostName] = useState(() => readStored(LS_NAME) ?? '');
   const [sourceLang, setSourceLang] = useState<SourceLang>(initialSourceLang);
-  const [dialect, setDialect] = useState<TargetDialect>(initialDialect);
   const [glossary, setGlossary] = useState<GlossaryEntry[]>(() =>
     parseStoredGlossary(readStored(LS_GLOSSARY)),
   );
@@ -653,7 +641,7 @@ export default function HostPage() {
 
     // Start browser speech recognition inside the tap's user activation when configured.
     if (useBrowserStt) {
-      ensureBrowserStt(sourceLang, dialect)?.start();
+      ensureBrowserStt(sourceLang, HOST_DIALECT)?.start();
     } else {
       stopBrowserStt();
     }
@@ -687,7 +675,7 @@ export default function HostPage() {
     }
 
     // 3) Reserve the room on the relay.
-    const nextSettings: SessionSettings = { sourceLang, dialect };
+    const nextSettings: SessionSettings = { sourceLang, dialect: HOST_DIALECT };
     const nextGlossary = cleanGlossary(glossary);
     const payload: CreateSessionRequest = {
       settings: nextSettings,
@@ -724,7 +712,6 @@ export default function HostPage() {
     hostTokenRef.current = created.hostToken;
     writeStored(LS_NAME, hostName.trim());
     writeStored(LS_LANG, nextSettings.sourceLang);
-    writeStored(LS_DIALECT, nextSettings.dialect);
     writeStored(LS_GLOSSARY, serializeGlossary(nextGlossary));
 
     const handle: SessionHandle = { ...created, joinUrl: joinUrlFor(created.code), docMirrored: false };
@@ -961,7 +948,8 @@ export default function HostPage() {
             </span>
             <h1>ابدأ جلسة ترجمة</h1>
             <p className="page-lead">
-              اختر لغة المتحدث واللهجة العربية، ثم اسمح للميكروفون. يظهر رمز QR للمستمعين فور بدء الجلسة.
+              اختر لغة المتحدث ثم اسمح للميكروفون. يظهر رمز QR للمستمعين فور بدء الجلسة، وكل مستمع يختار
+              لغة الترجمة واللهجة العربية التي تناسبه.
             </p>
           </header>
 
@@ -1012,30 +1000,15 @@ export default function HostPage() {
               <span className="field-label">لغة المتحدث</span>
               <SourceLangChips value={sourceLang} onChange={setSourceLang} disabled={starting} />
               <p className="field-hint">
-                مع «اكتشاف تلقائي» يتعرّف النظام على لغة كل جملة: الإنجليزية، الألمانية، العبرية أو الفرنسية.
+                مع «اكتشاف تلقائي» يتعرّف النظام على لغة كل جملة: العربية، الإنجليزية، الألمانية، العبرية أو
+                الفرنسية.
               </p>
-            </div>
-
-            <div className="field">
-              <span className="field-label">
-                {sourceLang === 'ar' ? 'لهجة المتحدث العربية (للتعرّف على الكلام)' : 'اللهجة العربية للترجمة'}
-              </span>
-              <DialectChips value={dialect} onChange={setDialect} disabled={starting} />
               <p className="field-hint field-hint-icon">
                 <IconBook size={15} />
                 <span>
-                  {sourceLang === 'ar' ? (
-                    <>
-                      عند تحدّث المحاضر بالعربية يُستخدم هذا الاختيار لضبط التعرّف على الكلام (فصحى/خليجي ← ar-SA،
-                      مصري ← ar-EG، شامي ← ar-LB، مغاربي ← ar-MA). كل مستمع يختار لغة الترجمة التي يريدها: العربية
-                      أو الإنجليزية أو الألمانية أو العبرية.
-                    </>
-                  ) : (
-                    <>
-                      عند اقتباس آيات الكتاب المقدس تُقدَّم صياغة ترجمة فان دايك على أسلوب اللهجة، وبقية الكلام
-                      يُترجم بأسلوب اللهجة المختارة. الفصحى هي الافتراضي الأوضح للجميع.
-                    </>
-                  )}
+                  عند الترجمة إلى العربية تُقدَّم صياغة ترجمة فان دايك لاقتباسات الكتاب المقدس. لكل مستمع أن
+                  يختار لغة الترجمة (العربية أو الإنجليزية أو الألمانية أو العبرية) واللهجة العربية التي
+                  يفضّلها.
                 </span>
               </p>
             </div>
@@ -1518,17 +1491,12 @@ export default function HostPage() {
                 onChange={(value) => applySettings({ ...settings, sourceLang: value })}
                 disabled={!online || ending}
               />
-              <DialectSelect
-                value={settings.dialect}
-                onChange={(value) => applySettings({ ...settings, dialect: value })}
-                disabled={!online || ending}
-              />
             </div>
             <p className="field-hint field-hint-icon">
               <IconBook size={15} />
               <span>
-                التغييرات تُطبَّق فورًا على الجمل التالية دون قطع الجلسة. اقتباسات الكتاب المقدس تتبع صياغة
-                ترجمة فان دايك.
+                التغييرات تُطبَّق فورًا على الجمل التالية دون قطع الجلسة. اقتباسات الكتاب المقدس تتبع ترجمة فان
+                دايك عند الترجمة إلى العربية، ولكل مستمع اختيار لغة الترجمة واللهجة العربية من صفحته.
               </span>
             </p>
 

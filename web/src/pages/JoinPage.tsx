@@ -4,6 +4,7 @@ import {
   AUDIO_OUT_SAMPLE_RATE,
   DEFAULT_SETTINGS,
   LISTENER_MODES,
+  TARGET_DIALECT_IDS,
   TARGET_LANGS,
   WS_CLOSE,
   normalizeRoomCode,
@@ -13,6 +14,7 @@ import {
   type ServerEvent,
   type SessionInfo,
   type SessionSettings,
+  type TargetDialect,
   type TargetLang,
 } from '@assembly/shared';
 import { ApiError, fetchPublicConfig, fetchSessionInfo, relayWsUrl } from '../lib/api';
@@ -67,12 +69,19 @@ type EndedKind =
   | 'already-ended'
   | 'lost';
 
-type NoticeKey = 'ttsUnsupported' | 'modeSwitchDelayed' | 'langSwitchDelayed' | 'rateLimited' | 'genericStreamError';
+type NoticeKey =
+  | 'ttsUnsupported'
+  | 'modeSwitchDelayed'
+  | 'langSwitchDelayed'
+  | 'dialectSwitchDelayed'
+  | 'rateLimited'
+  | 'genericStreamError';
 type FetchErrorKind = 'notFound' | 'network' | 'generic';
 
 const LS_MODE = 'lat.listenerMode';
 const LS_FONT = 'lat.fontSize';
 const LS_LANG = 'lat.listenerLang';
+const LS_DIALECT = 'lat.listenerDialect';
 const DEFAULT_FONT = 26;
 const MIN_FONT = 16;
 const MAX_FONT = 44;
@@ -96,6 +105,13 @@ function initialTargetLang(uiLang: UiLang): TargetLang {
   if (stored && TARGET_LANGS.some((l) => l.id === stored)) return stored as TargetLang;
   // No stored target language yet: default to the interface language.
   return uiLang;
+}
+
+function initialDialect(): TargetDialect {
+  const stored = readStored(LS_DIALECT);
+  return stored && (TARGET_DIALECT_IDS as readonly string[]).includes(stored)
+    ? (stored as TargetDialect)
+    : 'msa';
 }
 
 function endedTitle(kind: EndedKind, t: ListenerStrings): string {
@@ -200,6 +216,38 @@ function TargetLangChips({
   );
 }
 
+function TargetDialectChips({
+  value,
+  onChange,
+  label,
+  uiLang,
+}: {
+  value: TargetDialect;
+  onChange: (dialect: TargetDialect) => void;
+  label: string;
+  uiLang: UiLang;
+}) {
+  return (
+    <div className="chips" role="radiogroup" aria-label={label}>
+      {TARGET_DIALECT_IDS.map((id) => {
+        const selected = value === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            className={`chip-option${selected ? ' is-selected' : ''}`}
+            onClick={() => onChange(id)}
+          >
+            <span className="chip-option-ar">{dialectLabelFor(id, uiLang)}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /**
  * /join?room=CODE — listener flow.
  * Validate the room -> lobby with target language + mode pickers (tap unlocks
@@ -237,7 +285,9 @@ export default function JoinPage() {
   const modeRef = useRef<ListenerMode>(mode);
   const [targetLang, setTargetLang] = useState<TargetLang>(() => initialTargetLang(uiLang));
   const targetLangRef = useRef<TargetLang>(targetLang);
-  const [joined, setJoined] = useState<{ mode: ListenerMode; lang: TargetLang } | null>(null);
+  const [arabicDialect, setArabicDialect] = useState<TargetDialect>(initialDialect);
+  const arabicDialectRef = useRef<TargetDialect>(arabicDialect);
+  const [joined, setJoined] = useState<{ mode: ListenerMode; lang: TargetLang; dialect: TargetDialect } | null>(null);
   const joinedRef = useRef(false);
 
   const [endedKind, setEndedKind] = useState<EndedKind>('host-ended');
@@ -376,7 +426,13 @@ export default function JoinPage() {
   const relayUrl = useMemo(
     () =>
       joined && code
-        ? relayWsUrl({ room: code, role: 'listener', mode: joined.mode, lang: joined.lang })
+        ? relayWsUrl({
+            room: code,
+            role: 'listener',
+            mode: joined.mode,
+            lang: joined.lang,
+            dialect: joined.dialect,
+          })
         : null,
     [joined, code],
   );
@@ -394,10 +450,14 @@ export default function JoinPage() {
     if (phaseRef.current !== 'live' && phaseRef.current !== 'joining') return;
     if (!BrowserTts.isSupported()) return;
     const lang = targetLangRef.current;
-    const text = translationFor(caption, lang);
+    const dialect = arabicDialectRef.current;
+    const text = translationFor(caption, lang, dialect);
     if (!text) return;
     if (!ttsRef.current) ttsRef.current = new BrowserTts();
-    ttsRef.current.speak(text, { targetLang: lang, dialect: caption.dialect });
+    ttsRef.current.speak(text, {
+      targetLang: lang,
+      dialect: lang === 'ar' ? dialect : caption.dialect,
+    });
   }
 
   function onEvent(ev: ServerEvent, socket: ReconnectingSocket): void {
@@ -424,9 +484,10 @@ export default function JoinPage() {
           setNoticeKey('ttsUnsupported');
         }
         if (phaseRef.current === 'joining' || phaseRef.current === 'live') updatePhase('live');
-        // The server keeps the mode and language per socket; make sure they match our latest choice.
+        // The server keeps the mode, language and dialect per socket; keep them in sync with our latest choice.
         socket.sendJson({ type: 'set-mode', mode: modeRef.current });
         socket.sendJson({ type: 'set-lang', lang: targetLangRef.current });
+        socket.sendJson({ type: 'set-dialect', dialect: arabicDialectRef.current });
         break;
       case 'caption': {
         const isNew = ev.id > lastCaptionIdRef.current;
@@ -452,6 +513,7 @@ export default function JoinPage() {
         break;
       case 'mode-ack':
       case 'lang-ack':
+      case 'dialect-ack':
       case 'hello':
         break;
       case 'room-ended':
@@ -475,9 +537,10 @@ export default function JoinPage() {
     if (current === 'lobby' || current === 'loading' || current === 'error' || current === 'ended') return;
 
     if (state === 'open') {
-      // Re-apply the local mode and language after every (re)connect.
+      // Re-apply the local mode, language and dialect after every (re)connect.
       socket.sendJson({ type: 'set-mode', mode: modeRef.current });
       socket.sendJson({ type: 'set-lang', lang: targetLangRef.current });
+      socket.sendJson({ type: 'set-dialect', dialect: arabicDialectRef.current });
     } else if (state === 'reconnecting') {
       playerRef.current?.clear();
       ttsRef.current?.cancel();
@@ -525,6 +588,19 @@ export default function JoinPage() {
     writeStored(LS_MODE, next);
   }
 
+  function changeDialect(next: TargetDialect): void {
+    if (next === arabicDialectRef.current) return;
+    arabicDialectRef.current = next;
+    setArabicDialect(next);
+    writeStored(LS_DIALECT, next);
+    ttsRef.current?.cancel();
+    setNoticeKey(null);
+    if (joinedRef.current) {
+      const sent = relaySocketRef.current?.sendJson({ type: 'set-dialect', dialect: next }) ?? false;
+      if (!sent && phaseRef.current === 'live') setNoticeKey('dialectSwitchDelayed');
+    }
+  }
+
   function changeTargetLang(next: TargetLang): void {
     if (next === targetLangRef.current) return;
     targetLangRef.current = next;
@@ -552,7 +628,7 @@ export default function JoinPage() {
     }
     joinedRef.current = true;
     updatePhase('joining');
-    setJoined({ mode: modeRef.current, lang: targetLangRef.current });
+    setJoined({ mode: modeRef.current, lang: targetLangRef.current, dialect: arabicDialectRef.current });
   }
 
   function changeMode(next: ListenerMode): void {
@@ -712,6 +788,19 @@ export default function JoinPage() {
           <p className="field-hint">{t.targetLangHint}</p>
         </div>
 
+        {targetLang === 'ar' ? (
+          <div className="field">
+            <span className="field-label">{t.targetDialectLabel}</span>
+            <TargetDialectChips
+              value={arabicDialect}
+              onChange={changeDialect}
+              label={t.targetDialectLabel}
+              uiLang={uiLang}
+            />
+            <p className="field-hint">{t.targetDialectHint}</p>
+          </div>
+        ) : null}
+
         <div className="field">
           <span className="field-label">{t.howFollow}</span>
           <ModeCards
@@ -768,6 +857,21 @@ export default function JoinPage() {
                 </option>
               ))}
             </select>
+            {targetLang === 'ar' ? (
+              <select
+                className="lang-select"
+                aria-label={t.targetDialectLabel}
+                title={t.targetDialectLabel}
+                value={arabicDialect}
+                onChange={(e) => changeDialect(e.target.value as TargetDialect)}
+              >
+                {TARGET_DIALECT_IDS.map((id) => (
+                  <option key={id} value={id}>
+                    {dialectLabelFor(id, uiLang)}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <button type="button" className="btn btn-ghost btn-sm" onClick={leave}>
               <IconLeave size={16} />
               {t.leave}
@@ -841,6 +945,7 @@ export default function JoinPage() {
               fontSize={fontSize}
               showSource={false}
               targetLang={targetLang}
+              arabicDialect={arabicDialect}
               locale={uiLang}
               labels={{
                 aria: t.captionsAria,

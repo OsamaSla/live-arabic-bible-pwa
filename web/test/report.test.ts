@@ -89,6 +89,17 @@ describe('session report helpers', () => {
     expect(translationFor(c, 'ar')).toBe('عربي');
     expect(translationFor(c, 'he')).toBe('');
     expect(translationFor({ arabic: 'قديم', translations: {} }, 'ar')).toBe('قديم');
+
+    // Listener-chosen Arabic dialect variant, with fallback to the default Arabic text.
+    const withDialect = caption({
+      translations: { ar: 'فصحى' },
+      arabicVariants: { egyptian: 'مصري', gulf: 'خليجي' },
+    });
+    expect(translationFor(withDialect, 'ar', 'egyptian')).toBe('مصري');
+    expect(translationFor(withDialect, 'ar', 'gulf')).toBe('خليجي');
+    expect(translationFor(withDialect, 'ar', 'levantine')).toBe('فصحى');
+    expect(translationFor(withDialect, 'ar')).toBe('فصحى');
+    expect(translationFor(withDialect, 'en', 'egyptian')).toBe('');
     expect(captionDirection('ar')).toBe('rtl');
     expect(captionDirection('he')).toBe('rtl');
     expect(captionDirection('en')).toBe('ltr');
