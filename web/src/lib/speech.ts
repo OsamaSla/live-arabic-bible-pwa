@@ -215,11 +215,21 @@ export type BrowserSttErrorCode =
 export interface BrowserSttHandlers {
   /** Called with each final utterance; language is exposed via `stt.lang`. */
   onFinal: (text: string) => void;
+  /** Called with the current interim preview text (host-only preview; never broadcast). */
+  onInterim?: (text: string) => void;
   /** Called when interim (not yet final) results arrive, proving recognition is alive. */
   onActivity?: () => void;
   onError?: (message: string, code?: BrowserSttErrorCode) => void;
   /** Diagnostics stream: state transitions and exact error codes, never text. */
   onDiagnostic?: (event: SpeechDiagnosticEvent) => void;
+}
+
+function normalizeSpeechText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[.,!?;:،؛؟"'«»()…\-–—]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 const STT_RESTART_DELAY_MS = 300;
@@ -234,6 +244,8 @@ export class BrowserStt {
   private running = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   private startFailures = 0;
+  private lastFinalText = '';
+  private lastFinalAt = 0;
   private readonly ctor: SpeechRecognitionCtor | null;
   private currentLang: string;
 
@@ -271,6 +283,8 @@ export class BrowserStt {
     }
     this.running = true;
     this.startFailures = 0;
+    this.lastFinalText = '';
+    this.lastFinalAt = 0;
     this.spawn();
   }
 
@@ -288,6 +302,8 @@ export class BrowserStt {
   setLanguage(language: string): void {
     if (language === this.currentLang) return;
     this.currentLang = language;
+    this.lastFinalText = '';
+    this.lastFinalAt = 0;
     if (!this.running) return;
     this.detachCurrent();
     this.spawn();
@@ -364,15 +380,35 @@ export class BrowserStt {
     rec.onresult = (event) => {
       let sawResult = false;
       let sawFinal = false;
+      let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const result = event.results[i];
         if (!result) continue;
         sawResult = true;
-        if (!result.isFinal) continue;
-        sawFinal = true;
         const text = (result[0]?.transcript ?? '').trim();
-        if (text) this.handlers.onFinal(text);
+        if (!result.isFinal) {
+          if (text) interim = interim ? `${interim} ${text}` : text;
+          continue;
+        }
+        sawFinal = true;
+        if (!text) continue;
+        // Some mobile browsers re-emit the previous final result after an
+        // automatic restart; suppress the identical immediate repeat.
+        const normalized = normalizeSpeechText(text);
+        const now = Date.now();
+        if (
+          normalized &&
+          normalized === this.lastFinalText &&
+          now - this.lastFinalAt < 2500 &&
+          (normalized.length >= 6 || normalized.includes(' '))
+        ) {
+          continue;
+        }
+        this.lastFinalText = normalized;
+        this.lastFinalAt = now;
+        this.handlers.onFinal(text);
       }
+      if (interim) this.handlers.onInterim?.(interim);
       if (sawResult) {
         this.emit({ type: 'result', detail: sawFinal ? 'final' : 'interim' });
       }

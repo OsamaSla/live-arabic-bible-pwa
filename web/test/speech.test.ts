@@ -141,10 +141,11 @@ describe('BrowserStt mobile failure handling', () => {
   function setup() {
     vi.stubGlobal('window', { webkitSpeechRecognition: FakeRecognition });
     const onFinal = vi.fn();
+    const onInterim = vi.fn();
     const onActivity = vi.fn();
     const onError = vi.fn();
-    const stt = new BrowserStt('ar-EG', { onFinal, onActivity, onError });
-    return { stt, onFinal, onActivity, onError };
+    const stt = new BrowserStt('ar-EG', { onFinal, onInterim, onActivity, onError });
+    return { stt, onFinal, onInterim, onActivity, onError };
   }
 
   it('stops retrying and reports a fatal recognition error', () => {
@@ -267,6 +268,37 @@ describe('BrowserStt mobile failure handling', () => {
     expect(JSON.stringify(events)).not.toContain('سر');
     stt.stop();
     expect(onDiagnostic.mock.calls.map(([event]) => event.type)).toContain('stop');
+  });
+
+  it('emits interim preview text and suppresses immediate duplicate finals', () => {
+    const { stt, onFinal, onInterim } = setup();
+    stt.start();
+    const rec = FakeRecognition.instances[0]!;
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: false, length: 1, 0: { transcript: ' Hel' } } },
+    });
+    expect(onInterim).toHaveBeenCalledWith('Hel');
+    expect(onFinal).not.toHaveBeenCalled();
+
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Hello world' } } },
+    });
+    expect(onFinal).toHaveBeenCalledTimes(1);
+    // Re-emitted identical final result from an automatic restart is ignored.
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Hello world.' } } },
+    });
+    expect(onFinal).toHaveBeenCalledTimes(1);
+    // A different final is still delivered, even if short.
+    rec.onresult?.({
+      resultIndex: 0,
+      results: { length: 1, 0: { isFinal: true, length: 1, 0: { transcript: 'Amen' } } },
+    });
+    expect(onFinal).toHaveBeenLastCalledWith('Amen');
+    stt.stop();
   });
 
   it('signals activity for interim results without emitting a final', () => {

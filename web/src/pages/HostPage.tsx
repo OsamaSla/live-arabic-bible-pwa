@@ -268,13 +268,22 @@ export default function HostPage() {
   const serverSttDirectRef = useRef(false);
   const wsRelayFallbackRef = useRef(false);
   const wsPcmStreamRef = useRef(false);
+  const previewOnlyRef = useRef(false);
   const pendingSttErrorRef = useRef<string | null>(null);
   const pendingChunkReasonRef = useRef<string | null>(null);
   const noTranscriptTimerRef = useRef<number | null>(null);
   const chunkFailuresRef = useRef(0);
+  const pendingUploadsRef = useRef(0);
+  const previewTimerRef = useRef<number | null>(null);
   const lastSttActivityRef = useRef(0);
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const wake = useWakeLock(phase === 'studio');
+
+  // Host-only fast preview (optional browser Web Speech) and listening/translating state.
+  const [previewText, setPreviewText] = useState('');
+  const [speaking, setSpeaking] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [segmentSttActive, setSegmentSttActive] = useState(false);
 
   // STT diagnostics shown in the studio (state transitions + exact error codes;
   // never transcript text or audio).
@@ -340,7 +349,33 @@ export default function HostPage() {
   const FALLBACK_SWITCH_NOTICE =
     'تعذّر التعرّف على الكلام داخل المتصفح. تم التبديل تلقائيًا إلى التعرّف على الكلام عبر الخادم؛ ستظهر الترجمة بعد لحظات.';
   const SERVER_STT_NOTICE =
-    'يعمل التعرّف على الكلام عبر الخادم على هذا الجهاز؛ ستظهر الترجمة بعد لحظات.';
+    'يعمل التعرّف على الكلام على هذا الجهاز على شكل جمل كاملة؛ ستظهر الترجمة بعد توقّفك عن الكلام.';
+
+  function clearPreview(): void {
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    setPreviewText('');
+  }
+
+  function showPreview(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    setPreviewText(clean);
+    if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+    previewTimerRef.current = window.setTimeout(() => {
+      previewTimerRef.current = null;
+      setPreviewText('');
+    }, 4500);
+  }
+
+  function handleFlushSegment(): void {
+    const fallback = chunkSttRef.current;
+    if (!fallback) return;
+    const sent = fallback.flush();
+    pushSttDiag('client', 'manual-flush', { detail: sent ? 'sent' : 'empty' });
+  }
 
   function pushSttDiag(
     source: SttDiagSource,
@@ -405,25 +440,33 @@ export default function HostPage() {
     if (fallback) fallback.stop();
   }
 
-  /** Starts chunked REST STT on the existing mic stream (mobile / silent Web Speech). */
+  /**
+   * Primary server transcription: complete utterance segments cut at pauses
+   * (≤ 15 s, manual flush) from the mic's PCM frames. Audio segments go to the
+   * relay STT endpoint, which pushes STT → translation → broadcast.
+   */
   function startChunkStt(reason: string): boolean {
     if (chunkSttRef.current) return true;
     if (!sttFallbackAvailableRef.current) return false;
     const active = sessionRef.current;
     const token = hostTokenRef.current;
-    const stream = captureRef.current?.getMediaStream() ?? null;
-    if (!active || !token || !stream || !ChunkSttFallback.isSupported()) return false;
-    stopBrowserStt();
+    if (!active || !token || !captureRef.current || !ChunkSttFallback.isSupported()) return false;
     stopNoTranscriptWatchdog();
     chunkFailuresRef.current = 0;
     const fallback = new ChunkSttFallback({
-      stream,
       onChunk: async (pcm) => {
         if (phaseRef.current !== 'studio' || chunkSttRef.current !== fallback) return;
-        const result = await transcribeSessionChunk(active.code, token, pcm);
-        chunkFailuresRef.current = 0;
-        if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
-          pushSttDiag('relay', 'chunk-result', { detail: result.text.trim() ? 'text' : 'empty' });
+        pendingUploadsRef.current += 1;
+        setTranslating(true);
+        try {
+          const result = await transcribeSessionChunk(active.code, token, pcm);
+          chunkFailuresRef.current = 0;
+          if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
+            pushSttDiag('relay', 'chunk-result', { detail: result.text.trim() ? 'text' : 'empty' });
+          }
+        } finally {
+          pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
+          if (pendingUploadsRef.current === 0) setTranslating(false);
         }
       },
       onDiagnostic: (event) => {
@@ -432,6 +475,7 @@ export default function HostPage() {
           ...(event.detail && event.type !== 'chunk-error' ? { detail: event.detail } : {}),
         });
       },
+      onSpeechChange: (nextSpeaking) => setSpeaking(nextSpeaking),
       onError: (error) => {
         if (chunkSttRef.current !== fallback) return;
         chunkFailuresRef.current += 1;
@@ -442,21 +486,31 @@ export default function HostPage() {
         if (chunkFailuresRef.current >= 2) {
           startRelayWsFallback('chunk-failed');
         } else {
-          setNotice('تعذّر تفريغ أحد مقاطع الصوت عبر الخادم؛ تجري إعادة المحاولة تلقائيًا.');
+          setNotice('تعذّر إرسال الجملة إلى الخادم؛ تجري إعادة المحاولة تلقائيًا.');
         }
+      },
+      segmenter: {
+        // Record until the speaker pauses, capped at 15 s; manual flush sends sooner.
+        endSilenceMs: 900,
+        maxSegmentMs: 15_000,
+        minSpeechMs: 220,
+        preRollMs: 200,
+        trailingSilenceMs: 150,
       },
     });
     if (!fallback.start()) {
-      pushSttDiag('chunk', 'chunk-error', { code: 'unsupported', detail: 'MediaRecorder' });
+      pushSttDiag('chunk', 'chunk-error', { code: 'unsupported', detail: 'PCM' });
       return false;
     }
     chunkSttRef.current = fallback;
+    setSegmentSttActive(true);
     sttFallbackActiveRef.current = true;
     wsRelayFallbackRef.current = false;
     wsPcmStreamRef.current = false;
     fallback.setPaused(pausedRef.current);
-    pushSttDiag('client', 'chunk-fallback', { code: reason });
-    setNotice(reason === 'mobile' ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+    pushSttDiag('client', 'utterance-stt', { code: reason });
+    if (reason === 'mobile' || reason === 'unsupported') setNotice(SERVER_STT_NOTICE);
+    else if (reason !== 'utterance') setNotice(FALLBACK_SWITCH_NOTICE);
     return true;
   }
 
@@ -464,9 +518,14 @@ export default function HostPage() {
   function startRelayWsFallback(reason: string): boolean {
     if (!sttFallbackAvailableRef.current) return false;
     stopBrowserStt();
+    clearPreview();
     const chunk = chunkSttRef.current;
     chunkSttRef.current = null;
     if (chunk) chunk.stop();
+    setSegmentSttActive(false);
+    setSpeaking(false);
+    setTranslating(false);
+    pendingUploadsRef.current = 0;
     stopNoTranscriptWatchdog();
     sttFallbackActiveRef.current = true;
     wsRelayFallbackRef.current = true;
@@ -479,14 +538,14 @@ export default function HostPage() {
   }
 
   /**
-   * Stops Web Speech and moves to automatic server transcription: chunked REST
-   * upload when supported, otherwise the relay's PCM streaming fallback.
+   * Moves to server transcription: complete-utterance REST segments when
+   * supported, otherwise the relay's PCM streaming fallback.
    */
   function activateServerFallback(reason: string): boolean {
-    if (sttFallbackActiveRef.current) return true;
+    if (chunkSttRef.current) return true;
     if (!sttFallbackAvailableRef.current) return false;
     stopNoTranscriptWatchdog();
-    if (ChunkSttFallback.isSupported() && captureRef.current?.getMediaStream()) {
+    if (ChunkSttFallback.isSupported() && captureRef.current) {
       if (startChunkStt(reason)) return true;
     }
     return startRelayWsFallback(reason);
@@ -499,11 +558,24 @@ export default function HostPage() {
     const stt = new BrowserStt(recognitionLangForSource(source, dialect), {
       onFinal: (text) => {
         stopNoTranscriptWatchdog();
+        if (previewOnlyRef.current) {
+          // Optional fast preview only: never broadcast; the complete utterance
+          // segment goes through server STT → translation → relay broadcast.
+          showPreview(text);
+          return;
+        }
         if (sttFallbackActiveRef.current) return;
         const language = languageCodeForRecognition(stt.lang);
         relaySocketRef.current?.sendJson({ type: 'transcript', text, ...(language ? { language } : {}) });
       },
+      onInterim: (text) => {
+        if (previewOnlyRef.current) showPreview(text);
+      },
       onActivity: () => {
+        if (previewOnlyRef.current) {
+          stopNoTranscriptWatchdog();
+          return;
+        }
         if (sttFallbackActiveRef.current || !sttFallbackAvailableRef.current) return;
         stopNoTranscriptWatchdog();
         const now = Date.now();
@@ -518,8 +590,13 @@ export default function HostPage() {
         });
         if (event.type === 'result') stopNoTranscriptWatchdog();
       },
-      onError: (message, code) => {
+      onError: (_message, code) => {
         const errorCode = code ?? 'unknown';
+        if (previewOnlyRef.current) {
+          // Preview is optional; server STT keeps working regardless of Web Speech errors.
+          pushSttDiag('client', 'preview-error', { code: errorCode });
+          return;
+        }
         // Any Web Speech failure (including a silent Android recognizer) can
         // fall back to server transcription of the same microphone stream.
         if (activateServerFallback(errorCode)) return;
@@ -541,7 +618,7 @@ export default function HostPage() {
           });
           return;
         }
-        setNotice(`${message} (${errorCode})`);
+        setNotice(`${_message} (${errorCode})`);
       },
     });
     sttRef.current = stt;
@@ -686,6 +763,12 @@ export default function HostPage() {
       stopBrowserStt();
       stopChunkStt();
       stopNoTranscriptWatchdog();
+      clearPreview();
+      setSegmentSttActive(false);
+      setSpeaking(false);
+      setTranslating(false);
+      pendingUploadsRef.current = 0;
+      previewOnlyRef.current = false;
       sttFallbackActiveRef.current = false;
       serverSttDirectRef.current = false;
       wsRelayFallbackRef.current = false;
@@ -765,15 +848,20 @@ export default function HostPage() {
           pendingSttErrorRef.current = null;
           if (pending) socket.sendJson({ type: 'browser-stt-error', code: pending });
         } else if (chunkSttRef.current) {
-          // Chunked REST fallback is already uploading chunks; Web Speech stays off.
-          stopBrowserStt();
+          // Utterance segment STT is primary; optional Web Speech preview may keep running.
+          if (!previewOnlyRef.current) stopBrowserStt();
+          else if (!pausedRef.current && sttRef.current && !sttRef.current.active) {
+            sttRef.current.start();
+          }
         } else if (pausedRef.current) {
           stopBrowserStt();
         } else if (pendingChunkReasonRef.current) {
           const reason = pendingChunkReasonRef.current;
           pendingChunkReasonRef.current = null;
           if (!startChunkStt(reason)) startRelayWsFallback(reason);
-        } else {
+        } else if (previewOnlyRef.current && sttRef.current) {
+          sttRef.current.start();
+        } else if (!previewOnlyRef.current) {
           ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
         }
       }
@@ -815,10 +903,10 @@ export default function HostPage() {
         if (ev.sttFallbackActive) {
           pendingSttErrorRef.current = null;
           if (chunkSttRef.current) {
-            // Our own chunked fallback is what made the relay report active.
+            // Our own utterance segment STT is what made the relay report active.
             sttFallbackActiveRef.current = true;
-            stopBrowserStt();
-            setNotice(serverSttDirectRef.current ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+            wsRelayFallbackRef.current = false;
+            if (!previewOnlyRef.current) stopBrowserStt();
           } else {
             sttFallbackActiveRef.current = true;
             wsRelayFallbackRef.current = true;
@@ -831,12 +919,17 @@ export default function HostPage() {
           pushSttDiag('relay', 'fallback-active', { detail: 'room-state' });
         }
         if (ev.clientStt) {
-          if (!sttFallbackActiveRef.current && phaseRef.current === 'studio' && !pausedRef.current) {
+          if (chunkSttRef.current) {
+            // Segment STT is primary; keep optional preview alive on desktop.
+            if (previewOnlyRef.current && !pausedRef.current && sttRef.current && !sttRef.current.active) {
+              sttRef.current.start();
+            }
+          } else if (!sttFallbackActiveRef.current && phaseRef.current === 'studio' && !pausedRef.current) {
             const spokenDialect = ev.settings.speakerDialect ?? 'msa';
             const stt = ensureBrowserStt(ev.settings.sourceLang, spokenDialect);
             stt?.setLanguage(recognitionLangForSource(ev.settings.sourceLang, spokenDialect));
             stt?.start();
-          } else if (sttFallbackActiveRef.current) {
+          } else if (sttFallbackActiveRef.current && !previewOnlyRef.current) {
             stopBrowserStt();
           }
         } else {
@@ -850,11 +943,17 @@ export default function HostPage() {
         pendingSttErrorRef.current = null;
         pendingChunkReasonRef.current = null;
         stopBrowserStt();
+        clearPreview();
         stopChunkStt();
-        setNotice(serverSttDirectRef.current ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
+        setSegmentSttActive(false);
+        setSpeaking(false);
+        setTranslating(false);
+        pendingUploadsRef.current = 0;
+        setNotice(FALLBACK_SWITCH_NOTICE);
         pushSttDiag('relay', 'stt-fallback', { code: ev.reason });
         break;
       case 'caption':
+        clearPreview();
         if (!transcriptRef.current.has(ev.id)) transcriptRef.current.set(ev.id, ev);
         setCaptions((prev) => {
           if (prev.some((c) => c.id === ev.id)) return prev;
@@ -866,7 +965,7 @@ export default function HostPage() {
         setSettings(ev.settings);
         const spokenDialect = ev.settings.speakerDialect ?? speakerDialect;
         if (ev.settings.speakerDialect) setSpeakerDialect(spokenDialect);
-        if (clientSttRef.current && !sttFallbackActiveRef.current) {
+        if (clientSttRef.current && (previewOnlyRef.current || !sttFallbackActiveRef.current)) {
           ensureBrowserStt(ev.settings.sourceLang, spokenDialect)?.setLanguage(
             recognitionLangForSource(ev.settings.sourceLang, spokenDialect),
           );
@@ -954,28 +1053,36 @@ export default function HostPage() {
     serverSttDirectRef.current = false;
     wsRelayFallbackRef.current = false;
     wsPcmStreamRef.current = false;
+    previewOnlyRef.current = false;
     pendingSttErrorRef.current = null;
     pendingChunkReasonRef.current = null;
     chunkFailuresRef.current = 0;
+    pendingUploadsRef.current = 0;
     lastSttActivityRef.current = 0;
-    const useServerSttDirect =
-      useBrowserStt && fallbackAvailable && shouldUseServerSttFirst();
+    clearPreview();
+    setSegmentSttActive(false);
+    setSpeaking(false);
+    setTranslating(false);
+    const useServerUtterance = useBrowserStt && fallbackAvailable;
+    const mobileDirect = useServerUtterance && shouldUseServerSttFirst();
     transcriptRef.current = new Map();
     startedAtRef.current = 0;
 
     // 1) Microphone first, while still inside the tap's user activation (audio unlock).
     const capture = new MicCapture({
       onFrame: (pcm) => {
+        // Primary server STT: feed every mic frame to the utterance segmenter.
+        chunkSttRef.current?.pushFrame(pcm);
         // Server-STT rooms stream straight to the pipeline. Browser-STT rooms
-        // stream PCM only when using the relay's streaming fallback; the chunked
-        // REST fallback uploads short MediaRecorder chunks instead.
+        // stream PCM only when using the relay's WS streaming fallback.
         if (!clientSttRef.current || wsPcmStreamRef.current) {
           relaySocketRef.current?.sendBinary(pcm);
         }
-        // Desktop Web Speech watchdog: audible speech with no transcript for 4 s
-        // triggers the automatic server fallback.
+        // Legacy desktop watchdog (only when browser STT is authoritative and a
+        // server fallback is available): audible speech with no transcript for 4 s.
         if (
           clientSttRef.current &&
+          !previewOnlyRef.current &&
           !sttFallbackActiveRef.current &&
           !pausedRef.current &&
           sttRef.current &&
@@ -1015,33 +1122,31 @@ export default function HostPage() {
       }
     }
 
-    // Start browser speech recognition inside the tap's user activation when configured.
-    const chunkStream = capture.getMediaStream();
-    const canChunkStt =
-      useBrowserStt && fallbackAvailable && chunkStream !== null && ChunkSttFallback.isSupported();
-    if (useBrowserStt) {
-      if (!BrowserStt.isSupported() || useServerSttDirect) {
-        sttFallbackActiveRef.current = true;
-        serverSttDirectRef.current = useServerSttDirect;
-        if (canChunkStt) {
-          // Chunked REST fallback starts once the session/host token exist.
-          pendingChunkReasonRef.current = useServerSttDirect ? 'mobile' : 'unsupported';
-          wsPcmStreamRef.current = false;
-          setNotice(useServerSttDirect ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
-        } else if (fallbackAvailable) {
-          // Relay streaming fallback handles this session once the socket opens.
-          wsRelayFallbackRef.current = true;
-          wsPcmStreamRef.current = true;
-          pendingSttErrorRef.current = useServerSttDirect ? 'android' : 'unsupported';
-          setNotice(useServerSttDirect ? SERVER_STT_NOTICE : FALLBACK_SWITCH_NOTICE);
-        }
-      } else {
-        // Desktop Web Speech fast path; only stream PCM when a chunked REST
-        // fallback is unavailable and the relay streaming fallback may take over.
-        wsPcmStreamRef.current = fallbackAvailable && !canChunkStt;
+    // STT strategy:
+    //  - Server fallback available: complete utterance segments (VAD pause / 15 s
+    //    cap / manual flush) are the primary STT; optional Web Speech is a
+    //    host-only fast preview on desktop when available.
+    //  - No server fallback: browser Web Speech remains authoritative as before.
+    //  - Server STT mode: stream PCM straight to the relay pipeline.
+    if (useServerUtterance) {
+      sttFallbackActiveRef.current = true;
+      serverSttDirectRef.current = mobileDirect;
+      pendingChunkReasonRef.current = 'utterance';
+      wsPcmStreamRef.current = false;
+      if (!mobileDirect && BrowserStt.isSupported()) {
+        previewOnlyRef.current = true;
         ensureBrowserStt(sourceLang, speakerDialect)?.start();
+      } else {
+        previewOnlyRef.current = false;
+        stopBrowserStt();
       }
+      if (mobileDirect) setNotice(SERVER_STT_NOTICE);
+    } else if (useBrowserStt) {
+      previewOnlyRef.current = false;
+      wsPcmStreamRef.current = false;
+      ensureBrowserStt(sourceLang, speakerDialect)?.start();
     } else {
+      previewOnlyRef.current = false;
       wsPcmStreamRef.current = true;
       stopBrowserStt();
     }
@@ -1219,7 +1324,7 @@ export default function HostPage() {
   function applySettings(next: SessionSettings): void {
     setSettings(next);
     const spokenDialect = next.speakerDialect ?? speakerDialect;
-    if (clientSttRef.current && !sttFallbackActiveRef.current) {
+    if (clientSttRef.current && (previewOnlyRef.current || !sttFallbackActiveRef.current)) {
       stopNoTranscriptWatchdog();
       ensureBrowserStt(next.sourceLang, spokenDialect)?.setLanguage(
         recognitionLangForSource(next.sourceLang, spokenDialect),
@@ -1251,13 +1356,20 @@ export default function HostPage() {
     chunkSttRef.current?.setPaused(next || relay.state !== 'open');
     if (next) recorderRef.current?.pause();
     else recorderRef.current?.resume();
+    if (next) {
+      setLevel(0);
+      setSpeaking(false);
+      clearPreview();
+    }
     if (clientSttRef.current) {
-      if (next) stopBrowserStt();
-      else if (!sttFallbackActiveRef.current && relay.state === 'open') {
-        ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
+      if (next) {
+        stopBrowserStt();
+      } else if (relay.state === 'open') {
+        if (previewOnlyRef.current || !sttFallbackActiveRef.current) {
+          ensureBrowserStt(settings.sourceLang, settings.speakerDialect ?? speakerDialect)?.start();
+        }
       }
     }
-    if (next) setLevel(0);
   }
 
   function applySpeakerDialect(next: TargetDialect): void {
@@ -1300,10 +1412,16 @@ export default function HostPage() {
     serverSttDirectRef.current = false;
     wsRelayFallbackRef.current = false;
     wsPcmStreamRef.current = false;
+    previewOnlyRef.current = false;
     pendingSttErrorRef.current = null;
     pendingChunkReasonRef.current = null;
     chunkFailuresRef.current = 0;
+    pendingUploadsRef.current = 0;
     lastSttActivityRef.current = 0;
+    clearPreview();
+    setSegmentSttActive(false);
+    setSpeaking(false);
+    setTranslating(false);
     setSttDiagnostics([]);
     setSttDiagOpen(false);
     updatePhase('setup');
@@ -1760,6 +1878,26 @@ export default function HostPage() {
             <span className="status-dot" />
             {statusLabel}
           </span>
+          <span
+            className={`pill stt-status-pill ${translating ? 'pill-amber' : 'pill-teal'}`}
+            role="status"
+            aria-live="polite"
+          >
+            {translating ? (
+              <span className="spinner spinner-sm" aria-hidden="true" />
+            ) : (
+              <span className="stt-listen-dot" aria-hidden="true" />
+            )}
+            {paused
+              ? 'الميكروفون متوقف مؤقتًا'
+              : !online
+                ? 'بانتظار الاتصال…'
+                : translating
+                  ? 'جارٍ الترجمة…'
+                  : speaking
+                    ? 'يستمع إلى كلامك…'
+                    : 'يستمع…'}
+          </span>
           <span className="pill">
             <IconUsers size={14} />
             المستمعون: {toArabicDigits(listeners)}
@@ -1869,6 +2007,12 @@ export default function HostPage() {
                 </button>
               </div>
             </div>
+            {previewText && !paused ? (
+              <p className="stt-preview" dir="auto" aria-label="معاينة سريعة للتعرّف على الكلام">
+                <span className="stt-preview-label">معاينة سريعة</span>
+                <span className="stt-preview-text">{previewText}</span>
+              </p>
+            ) : null}
             <CaptionsFeed
               captions={captions}
               fontSize={fontSize}
@@ -1877,7 +2021,9 @@ export default function HostPage() {
               emptyHint={
                 paused
                   ? 'الميكروفون متوقف مؤقتًا. اضغط «متابعة البث» لاستئناف الإرسال.'
-                  : 'تحدّث بصوت واضح قرب الهاتف، وستظهر الترجمة العربية هنا بعد لحظات.'
+                  : segmentSttActive
+                    ? 'تحدّث بصوت واضح؛ تُرسَل الجملة كاملة عندما تتوقّف لحظة (أو اضغط «ترجمة الجملة الآن»).'
+                    : 'تحدّث بصوت واضح قرب الهاتف، وستظهر الترجمة العربية هنا بعد لحظات.'
               }
             />
           </section>
@@ -1912,6 +2058,25 @@ export default function HostPage() {
                 )}
               </button>
             </div>
+
+            {segmentSttActive ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-block"
+                  onClick={handleFlushSegment}
+                  disabled={paused || !online || ending}
+                >
+                  <IconSend size={16} />
+                  ترجمة الجملة الآن
+                </button>
+                <p className="field-hint">
+                  يسجّل النظام جملتك حتى تتوقّف عن الكلام لثانية تقريبًا (بحد أقصى ١٥ ثانية) ثم يرسلها
+                  كاملة للتعرّف على الكلام والترجمة والبث. اضغط «ترجمة الجملة الآن» لإرسال ما سجّلته
+                  فورًا.
+                </p>
+              </>
+            ) : null}
 
             <div
               className={`mic-meter${paused ? ' is-paused' : ''}`}
