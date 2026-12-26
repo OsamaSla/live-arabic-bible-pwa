@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   DEFAULT_SETTINGS,
+  REPORT_LIMITS,
   SOURCE_LANGS,
   TARGET_DIALECT_IDS,
   WS_CLOSE,
@@ -15,7 +16,7 @@ import {
   type SourceLang,
   type TargetDialect,
 } from '@assembly/shared';
-import { ApiError, createSession, fetchPublicConfig, relayWsUrl } from '../lib/api';
+import { ApiError, createSession, fetchPublicConfig, relayWsUrl, sendSessionReport } from '../lib/api';
 import { AppError, describeError } from '../lib/errors';
 import { env } from '../env';
 import {
@@ -25,7 +26,17 @@ import {
   type WebUser,
 } from '../lib/firebase';
 import { MicCapture } from '../lib/audio/capture';
+import { SessionRecorder } from '../lib/audio/recorder';
 import { dbToLevel } from '../lib/audio/pcm';
+import {
+  audioExtensionForMime,
+  buildReportPayload,
+  downloadBlob,
+  formatBytes,
+  formatTranscriptText,
+  sessionFileBase,
+  type EndedReportData,
+} from '../lib/report';
 import { BrowserStt, languageCodeForRecognition, recognitionLangForSource } from '../lib/speech';
 import { joinUrlFor } from '../lib/room';
 import { readStored, writeStored, toArabicDigits } from '../lib/format';
@@ -48,6 +59,7 @@ import {
   IconCaptions,
   IconCheck,
   IconCopy,
+  IconDownload,
   IconHeadphones,
   IconLink,
   IconMic,
@@ -56,6 +68,7 @@ import {
   IconPlay,
   IconQr,
   IconRefresh,
+  IconSend,
   IconShare,
   IconShield,
   IconStop,
@@ -91,6 +104,7 @@ const LS_LANG = 'lat.host.sourceLang';
 const LS_DIALECT = 'lat.host.dialect';
 const LS_FONT = 'lat.fontSize';
 const LS_GLOSSARY = 'lat.host.glossary';
+const LS_RECORD = 'lat.host.record';
 
 const DEFAULT_FONT = 24;
 const MIN_FONT = 16;
@@ -209,6 +223,27 @@ export default function HostPage() {
   const relaySocketRef = useRef<ReconnectingSocket | null>(null);
   const wake = useWakeLock(phase === 'studio');
 
+  // Optional local recording + saved-session report state.
+  const [recordAudio, setRecordAudio] = useState<boolean>(() => readStored(LS_RECORD) !== '0');
+  const [recording, setRecording] = useState(false);
+  const recorderRef = useRef<SessionRecorder | null>(null);
+  const hostTokenRef = useRef<string | null>(null);
+  const transcriptRef = useRef<Map<number, CaptionEvent>>(new Map());
+  const startedAtRef = useRef(0);
+  const metaRef = useRef<{ hostName: string; settings: SessionSettings; listeners: number }>({
+    hostName: '',
+    settings: { ...DEFAULT_SETTINGS },
+    listeners: 0,
+  });
+  const [endedReport, setEndedReport] = useState<EndedReportData | null>(null);
+  const [reportStatus, setReportStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  const [reportMessage, setReportMessage] = useState<string | null>(null);
+  const [emailedTo, setEmailedTo] = useState<string | null>(null);
+
+  useEffect(() => {
+    metaRef.current = { hostName, settings, listeners };
+  }, [hostName, settings, listeners]);
+
   /** Creates (once) the host-side Web Speech recognition helper. */
   function ensureBrowserStt(source: SourceLang): BrowserStt | null {
     if (sttRef.current) return sttRef.current;
@@ -284,7 +319,7 @@ export default function HostPage() {
     };
   }, []);
 
-  // Stop the microphone and browser speech recognition if the page unmounts mid-session.
+  // Stop the microphone, browser speech recognition and local recorder if the page unmounts mid-session.
   useEffect(
     () => () => {
       const capture = captureRef.current;
@@ -293,6 +328,9 @@ export default function HostPage() {
       const stt = sttRef.current;
       sttRef.current = null;
       stt?.stop();
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      if (recorder) void recorder.stop();
     },
     [],
   );
@@ -349,6 +387,42 @@ export default function HostPage() {
       captureRef.current = null;
       if (capture) void capture.stop();
       stopBrowserStt();
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      setRecording(false);
+      const endedAt = Date.now();
+      if (active) {
+        const meta = metaRef.current;
+        const captions = [...transcriptRef.current.values()].sort((a, b) => a.id - b.id);
+        setEndedReport({
+          code: active.code,
+          hostName: meta.hostName,
+          settings: meta.settings,
+          startedAt: startedAtRef.current || active.createdAt || endedAt,
+          endedAt,
+          listenerCount: meta.listeners,
+          captions,
+          audio: null,
+          audioPending: recorder !== null,
+        });
+        setReportStatus('idle');
+        setReportMessage(null);
+        setEmailedTo(null);
+        if (recorder) {
+          void recorder.stop().then((result) => {
+            setEndedReport((prev) => {
+              if (!prev || prev.code !== active.code) return prev;
+              return {
+                ...prev,
+                audio: result ? { blob: result.blob, mimeType: result.mimeType } : null,
+                audioPending: false,
+              };
+            });
+          });
+        }
+      } else {
+        setEndedReport(null);
+      }
       if (active && active.docMirrored && firebaseRef.current) {
         void firebaseRef.current.markSessionEnded(active.code);
       }
@@ -401,6 +475,8 @@ export default function HostPage() {
         setListeners(ev.listeners);
         setDemoMode(ev.demoMode);
         syncGlossaryFromServer(ev.glossary ?? []);
+        startedAtRef.current = ev.startedAt;
+        for (const caption of ev.history) transcriptRef.current.set(caption.id, caption);
         // Browser STT is authoritative from the room state; keep recognition in sync.
         clientSttRef.current = ev.clientStt;
         if (ev.clientStt) {
@@ -414,6 +490,7 @@ export default function HostPage() {
         }
         break;
       case 'caption':
+        if (!transcriptRef.current.has(ev.id)) transcriptRef.current.set(ev.id, ev);
         setCaptions((prev) => {
           if (prev.some((c) => c.id === ev.id)) return prev;
           const next = [...prev, ev];
@@ -498,6 +575,8 @@ export default function HostPage() {
     setEnding(false);
     setNotice(null);
     clientSttRef.current = useBrowserStt;
+    transcriptRef.current = new Map();
+    startedAtRef.current = 0;
 
     // 1) Microphone first, while still inside the tap's user activation (audio unlock).
     const capture = new MicCapture({
@@ -516,6 +595,23 @@ export default function HostPage() {
       return;
     }
     capture.setPaused(true); // silent until the host socket is open
+
+    // Start local recording inside the same tap so the audio survives for saving.
+    if (recordAudio) {
+      const stream = capture.getMediaStream();
+      const recorder = new SessionRecorder();
+      const started = stream
+        ? recorder.start(stream, {
+            onError: () => setNotice('تعذّر تسجيل الصوت؛ سيُحفظ النص فقط.'),
+          })
+        : false;
+      if (started) {
+        recorderRef.current = recorder;
+        setRecording(true);
+      } else {
+        setNotice('متصفحك لا يدعم تسجيل الصوت؛ سيُحفظ النص فقط.');
+      }
+    }
 
     // Start browser speech recognition inside the tap's user activation when configured.
     if (useBrowserStt) {
@@ -545,6 +641,7 @@ export default function HostPage() {
     } catch (err) {
       void capture.stop();
       stopBrowserStt();
+      discardRecorder();
       if (err instanceof AppError) setStartError(err.message);
       else setStartError(describeAuthError(err) ?? 'تعذّر التحقق من حسابك. حاول مرة أخرى.');
       updatePhase('setup');
@@ -581,10 +678,12 @@ export default function HostPage() {
     if (!created) {
       void capture.stop();
       stopBrowserStt();
+      discardRecorder();
       updatePhase('setup');
       return;
     }
 
+    hostTokenRef.current = created.hostToken;
     writeStored(LS_NAME, hostName.trim());
     writeStored(LS_LANG, nextSettings.sourceLang);
     writeStored(LS_DIALECT, nextSettings.dialect);
@@ -621,6 +720,62 @@ export default function HostPage() {
     }
   }
 
+  function discardRecorder(): void {
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    setRecording(false);
+    if (recorder) void recorder.stop();
+  }
+
+  function handleToggleRecord(next: boolean): void {
+    setRecordAudio(next);
+    writeStored(LS_RECORD, next ? '1' : '0');
+  }
+
+  async function handleSendReport(): Promise<void> {
+    const report = endedReport;
+    const token = hostTokenRef.current;
+    if (!report || !token || reportStatus === 'sending') return;
+    setReportStatus('sending');
+    setReportMessage(null);
+    try {
+      const { payload, audioIncluded, audioTooLarge } = await buildReportPayload(report);
+      const result = await sendSessionReport(report.code, token, payload);
+      setReportStatus('sent');
+      setEmailedTo(result.emailedTo);
+      let message = result.audioAttached
+        ? 'تم إرسال النص والتسجيل الصوتي إلى بريدك.'
+        : 'تم إرسال النص إلى بريدك.';
+      if (audioTooLarge) {
+        message += ' لم يُرفق التسجيل لأنه يتجاوز الحد المسموح (20 م.ب) — نزّله من الزر أدناه.';
+      } else if (!audioIncluded) {
+        message += ' لم يُسجَّل صوت في هذه الجلسة.';
+      }
+      setReportMessage(message);
+    } catch (err) {
+      setReportStatus('error');
+      setReportMessage(describeError(err));
+    }
+  }
+
+  function handleDownloadText(): void {
+    const report = endedReport;
+    if (!report) return;
+    const blob = new Blob(['\ufeff', formatTranscriptText(report)], {
+      type: 'text/plain;charset=utf-8',
+    });
+    downloadBlob(blob, `${sessionFileBase(report.code)}.txt`);
+  }
+
+  function handleDownloadAudio(): void {
+    const report = endedReport;
+    if (!report?.audio) return;
+    downloadBlob(
+      report.audio.blob,
+      `${sessionFileBase(report.code)}.${audioExtensionForMime(report.audio.mimeType)}`,
+    );
+  }
+
   function applySettings(next: SessionSettings): void {
     setSettings(next);
     if (clientSttRef.current) {
@@ -649,6 +804,8 @@ export default function HostPage() {
     setPaused(next);
     // While offline the capture stays paused; it resumes when the socket reopens.
     captureRef.current?.setPaused(next || relay.state !== 'open');
+    if (next) recorderRef.current?.pause();
+    else recorderRef.current?.resume();
     if (clientSttRef.current) {
       if (next) stopBrowserStt();
       else if (relay.state === 'open') ensureBrowserStt(settings.sourceLang)?.start();
@@ -673,6 +830,11 @@ export default function HostPage() {
 
   function startAnother(): void {
     setEndedInfo(null);
+    setEndedReport(null);
+    setReportStatus('idle');
+    setReportMessage(null);
+    setEmailedTo(null);
+    hostTokenRef.current = null;
     setSession(null);
     sessionRef.current = null;
     setCaptions([]);
@@ -818,6 +980,22 @@ export default function HostPage() {
               </p>
             </div>
 
+            <label className="record-option">
+              <input
+                type="checkbox"
+                checked={recordAudio}
+                disabled={starting}
+                onChange={(e) => handleToggleRecord(e.target.checked)}
+              />
+              <span className="record-option-text">
+                <span className="record-option-title">تسجيل صوت الجلسة لحفظها</span>
+                <span className="field-hint">
+                  يُسجَّل صوتك على هذا الجهاز فقط داخل المتصفح ليُرفَق مع النص عند حفظ الجلسة أو إرسالها إلى
+                  بريدك. لا يُرسَل التسجيل تلقائيًا. إن فعّلت التسجيل فأخبر المستمعين بذلك.
+                </span>
+              </span>
+            </label>
+
             {showAuthBox ? (
               <div className="auth-box">
                 <div className="auth-row">
@@ -894,7 +1072,9 @@ export default function HostPage() {
               )}
             </button>
             <p className="field-hint center">
-              سيُطلب منك السماح باستخدام الميكروفون. الصوت يُبَثّ للمستمعين مباشرة ولا يُسجَّل.
+              {recordAudio
+                ? 'سيُطلب منك السماح باستخدام الميكروفون. يُسجَّل صوتك على هذا الجهاز لحفظ الجلسة، ولا يُرسَل إلى بريدك إلا عند ضغطك على زر الإرسال.'
+                : 'سيُطلب منك السماح باستخدام الميكروفون. الصوت يُبَثّ للمستمعين مباشرة ولا يُسجَّل.'}
             </p>
           </section>
 
@@ -926,6 +1106,11 @@ export default function HostPage() {
   if (phase === 'ended') {
     const info = endedInfo;
     const warn = info?.reason === 'replaced' || info?.reason === 'server-lost';
+    const report = endedReport;
+    const emailEnabled = cfg?.reporting?.email === true;
+    const hasCaptions = !!report && report.captions.length > 0;
+    const audioSize = report?.audio?.blob.size ?? 0;
+    const audioTooLarge = audioSize > REPORT_LIMITS.maxAudioBytes;
     return (
       <div className="page page-host">
         <HostTopBar />
@@ -954,6 +1139,83 @@ export default function HostPage() {
               </Link>
             </div>
           </section>
+
+          {report ? (
+            <section className="card report-card stack-md" aria-labelledby="host-report-title">
+              <h2 id="host-report-title" className="card-title">
+                <IconBook size={18} />
+                حفظ الجلسة
+              </h2>
+              {hasCaptions ? (
+                <>
+                  <p className="field-hint">
+                    احفظ نص الجلسة الأصلي مع الترجمة العربية
+                    {audioSize > 0 ? ' والتسجيل الصوتي' : ''} على جهازك، أو أرسلها إلى بريدك.
+                  </p>
+                  {emailEnabled ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-lg btn-block"
+                      onClick={() => void handleSendReport()}
+                      disabled={reportStatus === 'sending' || report.audioPending}
+                    >
+                      {reportStatus === 'sending' ? (
+                        <>
+                          <span className="spinner" aria-hidden="true" />
+                          جارٍ إرسال الجلسة…
+                        </>
+                      ) : (
+                        <>
+                          <IconSend size={18} />
+                          {audioSize > 0 && !audioTooLarge
+                            ? 'إرسال النص والتسجيل إلى بريدي'
+                            : 'إرسال النص إلى بريدي'}
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <p className="field-hint">
+                      إرسال الجلسة إلى البريد غير مفعّل على الخادم حاليًا. يمكنك تنزيل النص
+                      {audioSize > 0 ? ' والتسجيل' : ''} أدناه.
+                    </p>
+                  )}
+                  {reportMessage ? (
+                    <p
+                      className={reportStatus === 'error' ? 'field-error' : 'report-status'}
+                      role={reportStatus === 'error' ? 'alert' : 'status'}
+                    >
+                      {reportMessage}
+                      {reportStatus === 'sent' && emailedTo ? ` (${emailedTo})` : ''}
+                    </p>
+                  ) : null}
+                  <div className="report-actions">
+                    <button type="button" className="btn btn-secondary" onClick={handleDownloadText}>
+                      <IconDownload size={16} />
+                      تنزيل النص (.txt)
+                    </button>
+                    {audioSize > 0 ? (
+                      <button type="button" className="btn btn-secondary" onClick={handleDownloadAudio}>
+                        <IconDownload size={16} />
+                        تنزيل التسجيل ({formatBytes(audioSize)})
+                      </button>
+                    ) : null}
+                  </div>
+                  {report.audioPending ? (
+                    <p className="field-hint">جارٍ إنهاء التسجيل الصوتي…</p>
+                  ) : audioTooLarge ? (
+                    <p className="field-hint">
+                      التسجيل أكبر من الحد المسموح لإرفاقه بالبريد ({formatBytes(REPORT_LIMITS.maxAudioBytes)})؛
+                      سيُرسَل النص فقط. نزّل التسجيل للاحتفاظ به.
+                    </p>
+                  ) : audioSize === 0 && recordAudio ? (
+                    <p className="field-hint">لم يُسجَّل صوت في هذه الجلسة؛ سيُحفظ النص فقط.</p>
+                  ) : null}
+                </>
+              ) : (
+                <p className="field-hint">لم تُسجَّل أي ترجمة في هذه الجلسة، لذا لا يوجد ما يُحفظ.</p>
+              )}
+            </section>
+          ) : null}
         </main>
       </div>
     );
@@ -1031,6 +1293,12 @@ export default function HostPage() {
             <span className={`pill${wake.active ? ' pill-teal' : ''}`}>
               <IconShield size={14} />
               {wake.active ? 'الشاشة تبقى مضاءة' : 'إبقاء الشاشة غير مفعّل'}
+            </span>
+          ) : null}
+          {recording ? (
+            <span className="pill pill-red" title="يُسجَّل صوت هذه الجلسة على هذا الجهاز لحفظها">
+              <span className="rec-dot" aria-hidden="true" />
+              جارٍ التسجيل
             </span>
           ) : null}
         </div>

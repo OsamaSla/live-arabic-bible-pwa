@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest';
+import { REPORT_LIMITS, type CaptionEvent } from '@assembly/shared';
+import {
+  audioExtensionForMime,
+  audioWithinEmailLimit,
+  buildReportPayload,
+  formatBytes,
+  formatOffset,
+  formatTranscriptText,
+  formatUtc,
+  sessionFileBase,
+  type EndedReportData,
+} from '../src/lib/report';
+
+function caption(overrides: Partial<CaptionEvent> = {}): CaptionEvent {
+  return {
+    type: 'caption',
+    id: 1,
+    source: 'For God so loved the world',
+    arabic: 'لأنه هكذا أحب الله العالم',
+    dialect: 'msa',
+    sourceLang: 'en',
+    ts: 1_700_000_012_000,
+    audio: false,
+    ...overrides,
+  };
+}
+
+function reportData(overrides: Partial<EndedReportData> = {}): EndedReportData {
+  return {
+    code: 'ABC234',
+    hostName: 'الأخ يوسف',
+    settings: { sourceLang: 'en', dialect: 'msa' },
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_060_000,
+    listenerCount: 3,
+    captions: [caption()],
+    audio: null,
+    audioPending: false,
+    ...overrides,
+  };
+}
+
+describe('session report helpers', () => {
+  it('formats offsets, UTC timestamps and file sizes', () => {
+    expect(formatOffset(0)).toBe('00:00');
+    expect(formatOffset(12_000)).toBe('00:12');
+    expect(formatOffset(3_723_000)).toBe('1:02:03');
+    expect(formatUtc(1_700_000_000_000)).toBe('2023-11-14 22:13 UTC');
+    expect(formatBytes(512)).toBe('512 بايت');
+    expect(formatBytes(2048)).toBe('2 ك.ب');
+    expect(formatBytes(2.5 * 1024 * 1024)).toBe('2.5 م.ب');
+  });
+
+  it('derives audio extensions and safe file names', () => {
+    expect(audioExtensionForMime('audio/webm')).toBe('webm');
+    expect(audioExtensionForMime('audio/ogg')).toBe('ogg');
+    expect(audioExtensionForMime('audio/mp4')).toBe('m4a');
+    expect(audioExtensionForMime('audio/mpeg')).toBe('mp3');
+    expect(audioExtensionForMime('audio/unknown')).toBe('webm');
+    expect(sessionFileBase('ABC234')).toBe('session-ABC234');
+    expect(sessionFileBase('../evil code')).toBe('session-evilcode');
+  });
+
+  it('checks the email attachment size limit', () => {
+    expect(audioWithinEmailLimit(0)).toBe(false);
+    expect(audioWithinEmailLimit(1024)).toBe(true);
+    expect(audioWithinEmailLimit(REPORT_LIMITS.maxAudioBytes)).toBe(true);
+    expect(audioWithinEmailLimit(REPORT_LIMITS.maxAudioBytes + 1)).toBe(false);
+  });
+
+  it('formats the downloadable transcript with metadata and bilingual segments', () => {
+    const text = formatTranscriptText(reportData());
+    expect(text).toContain('جلسة ترجمة مباشرة — ABC234');
+    expect(text).toContain('المحاضر: الأخ يوسف');
+    expect(text).toContain('لغة المتحدث: الإنجليزية (en)');
+    expect(text).toContain('اللهجة العربية: الفصحى (قياسي) (msa)');
+    expect(text).toContain('المدة: 01:00');
+    expect(text).toContain('عدد المقاطع المترجمة: 1');
+    expect(text).toContain('[00:12] (English)\nFor God so loved the world\nلأنه هكذا أحب الله العالم');
+  });
+
+  it('builds the report payload with metadata and skips over-limit audio', async () => {
+    const plain = await buildReportPayload(reportData({ hostName: '  ' }));
+    expect(plain.audioIncluded).toBe(false);
+    expect(plain.audioTooLarge).toBe(false);
+    expect(plain.payload.hostName).toBeUndefined();
+    expect(plain.payload).toMatchObject({
+      settings: { sourceLang: 'en', dialect: 'msa' },
+      startedAt: 1_700_000_000_000,
+      endedAt: 1_700_000_060_000,
+      listenerCount: 3,
+      captions: [{ source: 'For God so loved the world', arabic: 'لأنه هكذا أحب الله العالم', dialect: 'msa', ts: 1_700_000_012_000, sourceLang: 'en' }],
+    });
+    expect(plain.payload.audio).toBeUndefined();
+
+    const huge = new Blob([new Uint8Array(REPORT_LIMITS.maxAudioBytes + 1)]);
+    const withBigAudio = await buildReportPayload(reportData({ audio: { blob: huge, mimeType: 'audio/webm' } }));
+    expect(withBigAudio.audioIncluded).toBe(false);
+    expect(withBigAudio.audioTooLarge).toBe(true);
+    expect(withBigAudio.payload.audio).toBeUndefined();
+  });
+});

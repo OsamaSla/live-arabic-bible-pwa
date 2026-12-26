@@ -91,6 +91,11 @@ export class MicCapture {
     return this.paused;
   }
 
+  /** Live microphone stream (used by the optional local session recorder). */
+  getMediaStream(): MediaStream | null {
+    return this.stream;
+  }
+
   /** Requests the microphone and starts processing. Call directly from a tap (audio unlock). */
   async start(): Promise<void> {
     if (this.active) return;

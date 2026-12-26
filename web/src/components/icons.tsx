@@ -314,6 +314,25 @@ export function IconLeave(p: IconProps) {
   );
 }
 
+export function IconSend(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M21 3 10.5 13.5" />
+      <path d="m21 3-6.5 18-4-7.5L3 9.5 21 3z" />
+    </Icon>
+  );
+}
+
+export function IconDownload(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M4 21h16" />
+    </Icon>
+  );
+}
+
 export function IconTextSize(p: IconProps) {
   return (
     <Icon {...p}>

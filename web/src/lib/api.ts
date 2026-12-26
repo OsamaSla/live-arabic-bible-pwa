@@ -6,6 +6,8 @@ import {
   type ListenerMode,
   type PublicConfig,
   type SessionInfo,
+  type SessionReportRequest,
+  type SessionReportResponse,
 } from '@assembly/shared';
 import { apiBase, env } from '../env';
 
@@ -69,6 +71,19 @@ export function createSession(
     method: 'POST',
     body: JSON.stringify(body),
     ...(idToken ? { headers: { Authorization: `Bearer ${idToken}` } } : {}),
+  });
+}
+
+/** Emails a finished session (transcript + optional audio) to the relay's configured inbox. */
+export function sendSessionReport(
+  code: string,
+  hostToken: string,
+  payload: SessionReportRequest,
+): Promise<SessionReportResponse> {
+  return request<SessionReportResponse>(`/api/sessions/${encodeURIComponent(code)}/report`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'x-host-token': hostToken },
   });
 }
 
