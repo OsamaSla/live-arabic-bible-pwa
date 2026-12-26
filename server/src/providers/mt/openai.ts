@@ -8,6 +8,7 @@ import {
   languageLabel,
   scriptureGuidanceMessage,
   systemPrompt,
+  targetLanguageLabel,
 } from './prompt';
 
 export interface OpenAiTranslatorConfig {
@@ -28,32 +29,41 @@ export class OpenAiTranslator implements TranslatorProvider {
   async translate(input: TranslateInput): Promise<TranslateResult> {
     const text = input.text.trim();
     if (!text) throw new Error('Cannot translate empty text');
+    const targetLang = input.targetLang ?? 'ar';
+    const targetName = targetLanguageLabel(targetLang);
 
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-      { role: 'system', content: systemPrompt(input.dialect) },
+      { role: 'system', content: systemPrompt(targetLang, input.dialect) },
     ];
 
     const language = languageLabel(input.language);
     if (language) {
       messages.push({
         role: 'system',
-        content: `The speaker’s utterance is in ${language}. Translate from ${language} into Arabic.`,
+        content: `The speaker’s utterance is in ${language}. Translate from ${language} into ${targetName}.`,
+      });
+    } else {
+      messages.push({
+        role: 'system',
+        content: `Detect the speaker’s language automatically and translate into ${targetName}.`,
       });
     }
 
-    if (this.cfg.scripture) {
+    if (targetLang === 'ar' && this.cfg.scripture) {
       const recentSources = input.context.slice(-2).map((pair) => pair.source);
       const guidance = buildScriptureGuidance([text, ...recentSources], this.cfg.scripture);
       const guidanceMessage = scriptureGuidanceMessage(guidance);
       if (guidanceMessage) messages.push({ role: 'system', content: guidanceMessage });
     }
 
-    const glossaryMessage = glossaryGuidanceMessage(input.glossary);
-    if (glossaryMessage) messages.push({ role: 'system', content: glossaryMessage });
+    if (targetLang === 'ar') {
+      const glossaryMessage = glossaryGuidanceMessage(input.glossary);
+      if (glossaryMessage) messages.push({ role: 'system', content: glossaryMessage });
+    }
 
     for (const pair of input.context.slice(-4)) {
       messages.push({ role: 'user', content: pair.source });
-      messages.push({ role: 'assistant', content: pair.arabic });
+      messages.push({ role: 'assistant', content: pair.translation });
     }
     messages.push({ role: 'user', content: text });
 
@@ -83,8 +93,8 @@ export class OpenAiTranslator implements TranslatorProvider {
       throw new Error(`OpenAI translation returned invalid JSON: ${toError(err).message}`);
     }
     const raw = body.choices?.[0]?.message?.content;
-    const arabic = typeof raw === 'string' ? cleanModelOutput(raw) : '';
-    if (!arabic) throw new Error('OpenAI translation returned an empty response');
-    return { arabic };
+    const translated = typeof raw === 'string' ? cleanModelOutput(raw) : '';
+    if (!translated) throw new Error('OpenAI translation returned an empty response');
+    return { text: translated };
   }
 }

@@ -8,6 +8,7 @@ import {
   languageLabel,
   scriptureGuidanceMessage,
   systemPrompt,
+  targetLanguageLabel,
 } from './prompt';
 
 interface GeminiResponse {
@@ -35,30 +36,37 @@ export class GeminiTranslator implements TranslatorProvider {
   async translate(input: TranslateInput): Promise<TranslateResult> {
     const text = input.text.trim();
     if (!text) throw new Error('Cannot translate empty text');
+    const targetLang = input.targetLang ?? 'ar';
+    const targetName = targetLanguageLabel(targetLang);
 
     // All system instructions are concatenated into `systemInstruction`.
-    const systemParts: string[] = [systemPrompt(input.dialect)];
+    const systemParts: string[] = [systemPrompt(targetLang, input.dialect)];
 
     const language = languageLabel(input.language);
     if (language) {
-      systemParts.push(`The speaker’s utterance is in ${language}. Translate from ${language} into Arabic.`);
+      systemParts.push(`The speaker’s utterance is in ${language}. Translate from ${language} into ${targetName}.`);
+    } else {
+      systemParts.push(`Detect the speaker’s language automatically and translate into ${targetName}.`);
     }
 
-    if (this.cfg.scripture) {
+    // The Van Dyke corpus and the Arabic glossary apply to the Arabic target only.
+    if (targetLang === 'ar' && this.cfg.scripture) {
       const recentSources = input.context.slice(-2).map((pair) => pair.source);
       const guidance = buildScriptureGuidance([text, ...recentSources], this.cfg.scripture);
       const guidanceMessage = scriptureGuidanceMessage(guidance);
       if (guidanceMessage) systemParts.push(guidanceMessage);
     }
 
-    const glossaryMessage = glossaryGuidanceMessage(input.glossary);
-    if (glossaryMessage) systemParts.push(glossaryMessage);
+    if (targetLang === 'ar') {
+      const glossaryMessage = glossaryGuidanceMessage(input.glossary);
+      if (glossaryMessage) systemParts.push(glossaryMessage);
+    }
 
-    // Recent source→Arabic turns give the model terminology and pronoun context.
+    // Recent source→translation turns give the model terminology and pronoun context.
     const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
     for (const pair of input.context.slice(-4)) {
       contents.push({ role: 'user', parts: [{ text: pair.source }] });
-      contents.push({ role: 'model', parts: [{ text: pair.arabic }] });
+      contents.push({ role: 'model', parts: [{ text: pair.translation }] });
     }
     contents.push({ role: 'user', parts: [{ text }] });
 
@@ -103,11 +111,11 @@ export class GeminiTranslator implements TranslatorProvider {
     const raw = (candidate?.content?.parts ?? [])
       .map((part) => (typeof part.text === 'string' ? part.text : ''))
       .join('');
-    const arabic = cleanModelOutput(raw);
-    if (!arabic) {
+    const translated = cleanModelOutput(raw);
+    if (!translated) {
       const reason = candidate?.finishReason ? ` (finishReason: ${candidate.finishReason})` : '';
       throw new Error(`Gemini translation returned an empty response${reason}`);
     }
-    return { arabic };
+    return { text: translated };
   }
 }

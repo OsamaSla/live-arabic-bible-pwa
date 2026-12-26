@@ -14,6 +14,11 @@ export class MockSttProvider implements SttProvider {
 
   openStream(options: SttStreamOptions): Promise<SttStream> {
     const samplesPerPhrase = Math.max(1, Math.round(options.sampleRate * this.phraseIntervalSeconds));
+    const arabicOnly = options.language === 'ar';
+    const pool = arabicOnly
+      ? DEMO_PHRASES.filter((phrase) => phrase.language === 'ar')
+      : DEMO_PHRASES;
+    const script = pool.length > 0 ? pool : DEMO_PHRASES;
     let samples = 0;
     let nextIndex = 0;
     let ended = false;
@@ -24,7 +29,7 @@ export class MockSttProvider implements SttProvider {
         samples += pcm.length;
         while (samples >= samplesPerPhrase) {
           samples -= samplesPerPhrase;
-          const phrase = DEMO_PHRASES[nextIndex % DEMO_PHRASES.length]!;
+          const phrase = script[nextIndex % script.length]!;
           nextIndex += 1;
           // Emit asynchronously like a real STT stream would.
           queueMicrotask(() => {

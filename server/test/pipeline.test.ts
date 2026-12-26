@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CaptionEvent, SessionSettings } from '@assembly/shared';
+import type { CaptionEvent, SessionSettings, TargetLang } from '@assembly/shared';
 import { TranslationPipeline } from '../src/pipeline/TranslationPipeline';
 import type {
   SttProvider,
@@ -42,9 +42,9 @@ class FakeMt implements TranslatorProvider {
 
   constructor(private readonly handler: (input: TranslateInput) => Promise<string> = async (i) => `ع:${i.text}`) {}
 
-  async translate(input: TranslateInput): Promise<{ arabic: string }> {
+  async translate(input: TranslateInput): Promise<{ text: string }> {
     this.calls.push(input);
-    return { arabic: await this.handler(input) };
+    return { text: await this.handler(input) };
   }
 }
 
@@ -78,6 +78,7 @@ async function setup(options: {
   maxBacklog?: number;
   mtHandler?: (input: TranslateInput) => Promise<string>;
   ttsFailOn?: string;
+  listenerLangs?: () => readonly TargetLang[];
 } = {}): Promise<Harness> {
   const stt = new FakeStt();
   const mt = new FakeMt(options.mtHandler);
@@ -91,6 +92,7 @@ async function setup(options: {
     settings: options.settings ?? { sourceLang: 'en', dialect: 'msa' },
     maxBacklog: options.maxBacklog ?? 3,
     now: () => 1_700_000_000_000,
+    ...(options.listenerLangs ? { listenerLangs: options.listenerLangs } : {}),
     callbacks: {
       onCaption: (c) => captions.push(c),
       onAudio: (pcm, sampleRate) => audio.push({ pcm, sampleRate }),
@@ -120,10 +122,63 @@ describe('TranslationPipeline', () => {
 
     // Second translation sees the first pair as context; language comes from settings.
     expect(h.mt.calls[0]?.language).toBe('en');
+    expect(h.mt.calls[0]?.targetLang).toBe('ar');
     expect(h.mt.calls[1]?.context).toEqual([
-      { source: 'First sentence.', arabic: 'ع:First sentence.' },
+      { source: 'First sentence.', translation: 'ع:First sentence.' },
     ]);
     expect(h.pipeline.getStats()).toMatchObject({ segmentsIn: 2, captionsOut: 2, audioOut: 2, errors: 0 });
+  });
+
+  it('produces listener-selected target languages and echoes when source equals target', async () => {
+    let langs: TargetLang[] = ['en'];
+    const h = await setup({
+      settings: { sourceLang: 'ar', dialect: 'msa' },
+      listenerLangs: () => langs,
+      mtHandler: async (input) => `[${input.targetLang}] ${input.text}`,
+    });
+
+    h.stt.emit('مساء الخير', 'ar');
+    await flush();
+    await flush();
+    // Arabic speech echoed for the Arabic target; only English needed an MT call.
+    expect(h.captions[0]?.translations).toEqual({ ar: 'مساء الخير', en: '[en] مساء الخير' });
+    expect(h.captions[0]?.arabic).toBe('مساء الخير');
+    expect(h.mt.calls.map((c) => c.targetLang)).toEqual(['en']);
+
+    // A second listener needs German; the next caption includes ar/en/de.
+    langs = ['en', 'de'];
+    h.stt.emit('الرب راعي', 'ar');
+    await flush();
+    await flush();
+    expect(h.captions[1]?.translations).toEqual({
+      ar: 'الرب راعي',
+      en: '[en] الرب راعي',
+      de: '[de] الرب راعي',
+    });
+    expect(h.mt.calls.map((c) => c.targetLang)).toEqual(['en', 'en', 'de']);
+    // Per-target context is kept for each language.
+    expect(h.mt.calls[1]?.context).toEqual([{ source: 'مساء الخير', translation: '[en] مساء الخير' }]);
+  });
+
+  it('keeps captions when one target language fails and reports the error', async () => {
+    const h = await setup({
+      listenerLangs: () => ['de'],
+      mtHandler: async (input) => {
+        if (input.targetLang === 'de') throw new Error('german failed');
+        return `ع:${input.text}`;
+      },
+    });
+    h.stt.emit('first');
+    h.stt.emit('second');
+    for (let i = 0; i < 4; i++) await flush();
+
+    expect(h.captions.map((c) => c.source)).toEqual(['first', 'second']);
+    expect(h.captions[0]?.arabic).toBe('ع:first');
+    expect(h.captions[0]?.translations).toEqual({ ar: 'ع:first' });
+    expect(h.errors).toEqual([
+      { stage: 'mt', message: 'german failed' },
+      { stage: 'mt', message: 'german failed' },
+    ]);
   });
 
   it('skips TTS for older segments when the backlog exceeds maxBacklog (latency guard)', async () => {

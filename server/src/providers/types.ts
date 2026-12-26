@@ -1,4 +1,4 @@
-import type { GlossaryEntry, TargetDialect } from '@assembly/shared';
+import type { GlossaryEntry, TargetDialect, TargetLang } from '@assembly/shared';
 
 /** ---------- STT ---------- */
 
@@ -35,23 +35,27 @@ export interface SttProvider {
 
 export interface TranslationContextPair {
   source: string;
-  arabic: string;
+  /** Translation of `source` into the same target language. */
+  translation: string;
 }
 
 export interface TranslateInput {
   text: string;
   /** Source language code, when known. Undefined means auto-detect. */
   language?: string;
+  /** Target language for the translation (default 'ar'). */
+  targetLang?: TargetLang;
   dialect: TargetDialect;
-  /** Host's custom terms/names with preferred Arabic renderings. */
+  /** Host's custom terms/names with preferred Arabic renderings (Arabic target only). */
   glossary?: GlossaryEntry[];
-  /** Previous source→Arabic pairs for terminology/pronoun consistency. */
+  /** Previous source→translation pairs for terminology/pronoun consistency. */
   context: TranslationContextPair[];
   signal?: AbortSignal;
 }
 
 export interface TranslateResult {
-  arabic: string;
+  /** Translated text in the requested target language. */
+  text: string;
 }
 
 export interface TranslatorProvider {

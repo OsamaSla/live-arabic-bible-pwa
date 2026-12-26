@@ -36,6 +36,7 @@ export interface LanguageOption {
 /** Languages a speaker can deliver the message in (plus automatic detection). */
 export const SOURCE_LANGS = [
   { code: 'auto', labelAr: 'اكتشاف تلقائي', labelEn: 'Auto-detect' },
+  { code: 'ar', labelAr: 'العربية', labelEn: 'Arabic' },
   { code: 'en', labelAr: 'الإنجليزية', labelEn: 'English' },
   { code: 'de', labelAr: 'الألمانية', labelEn: 'German' },
   { code: 'he', labelAr: 'العبرية', labelEn: 'Hebrew' },
@@ -44,6 +45,37 @@ export const SOURCE_LANGS = [
 
 export type SourceLang = (typeof SOURCE_LANGS)[number]['code'];
 export const SOURCE_LANG_CODES: readonly SourceLang[] = SOURCE_LANGS.map((l) => l.code);
+
+/** Languages a listener can read/hear translations in. Arabic stays the default. */
+export interface TargetLangOption {
+  readonly id: string;
+  /** Endonym shown in the language switcher (العربية / English / Deutsch / עברית). */
+  readonly nativeLabel: string;
+  readonly labelAr: string;
+  readonly labelEn: string;
+  readonly dir: 'rtl' | 'ltr';
+  /** BCP-47 tag used by SpeechSynthesis for this target. */
+  readonly speechLang: string;
+}
+
+export const TARGET_LANGS = [
+  { id: 'ar', nativeLabel: 'العربية', labelAr: 'العربية', labelEn: 'Arabic', dir: 'rtl', speechLang: 'ar-SA' },
+  { id: 'en', nativeLabel: 'English', labelAr: 'الإنجليزية', labelEn: 'English', dir: 'ltr', speechLang: 'en-US' },
+  { id: 'de', nativeLabel: 'Deutsch', labelAr: 'الألمانية', labelEn: 'German', dir: 'ltr', speechLang: 'de-DE' },
+  { id: 'he', nativeLabel: 'עברית', labelAr: 'العبرية', labelEn: 'Hebrew', dir: 'rtl', speechLang: 'he-IL' },
+] as const satisfies readonly TargetLangOption[];
+
+export type TargetLang = (typeof TARGET_LANGS)[number]['id'];
+export const TARGET_LANG_IDS: readonly TargetLang[] = TARGET_LANGS.map((l) => l.id);
+export const DEFAULT_TARGET_LANG: TargetLang = 'ar';
+
+export function targetLangOption(id: string): TargetLangOption | undefined {
+  return TARGET_LANGS.find((lang) => lang.id === id);
+}
+
+export function targetLangDir(id: string): 'rtl' | 'ltr' {
+  return targetLangOption(id)?.dir ?? 'rtl';
+}
 
 export interface DialectOption {
   readonly id: string;
@@ -257,8 +289,14 @@ export interface CaptionEvent {
   id: number;
   /** Original-language text as recognised by STT. */
   source: string;
-  /** Arabic translation (RTL). */
+  /** Arabic translation (RTL). Empty only if the Arabic translation failed. */
   arabic: string;
+  /**
+   * Translations by target language for this caption. Always includes `ar`;
+   * other languages are included when a listener requested them at the time
+   * the caption was produced.
+   */
+  translations: Partial<Record<TargetLang, string>>;
   dialect: TargetDialect;
   sourceLang?: string;
   ts: number;
@@ -315,6 +353,11 @@ export interface ModeAckEvent {
   mode: ListenerMode;
 }
 
+export interface LangAckEvent {
+  type: 'lang-ack';
+  lang: TargetLang;
+}
+
 export interface RoomEndedEvent {
   type: 'room-ended';
   reason: 'host-ended' | 'host-timeout' | 'expired' | 'server-shutdown';
@@ -335,6 +378,7 @@ export type ServerEvent =
   | GlossaryEvent
   | ListenerCountEvent
   | ModeAckEvent
+  | LangAckEvent
   | RoomEndedEvent
   | ErrorEvent;
 
@@ -350,7 +394,10 @@ export type HostCommand =
   | { type: 'end-session' };
 
 /** Listener → server control messages. */
-export type ListenerCommand = { type: 'set-mode'; mode: ListenerMode } | { type: 'leave' };
+export type ListenerCommand =
+  | { type: 'set-mode'; mode: ListenerMode }
+  | { type: 'set-lang'; lang: TargetLang }
+  | { type: 'leave' };
 
 /** ---------- Helpers ---------- */
 

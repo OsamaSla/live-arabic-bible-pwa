@@ -18,6 +18,7 @@ export interface OpenAiSttConfig {
  * known explicitly — with auto-detect, a prompt could bias language detection.
  */
 export const BIBLE_STT_PROMPTS: Record<string, string> = {
+  ar: 'تعليم من الكتاب المقدس. مصطلحات وأسماء: يسوع، المسيح، النعمة، التوبة، الإيمان، الخلاص، الإنجيل، الروح القدس، الرب، التكوين، المزامير، إشعياء، متى، مرقس، لوقا، يوحنا، أعمال الرسل، رومية، كورنثوس، أفسس، العبرانيين، الرؤيا.',
   en: 'A Bible teaching sermon. Scripture references and terms: Genesis, Psalms, Isaiah, Matthew, Mark, Luke, John, Acts, Romans, Corinthians, Ephesians, Hebrews, Revelation; grace, salvation, repentance, faith, the Gospel, the Lord Jesus Christ, the Holy Spirit.',
   de: 'Eine Bibelpredigt. Begriffe: Gnade, Erlösung, Buße, Glaube, das Evangelium, der Herr Jesus Christus, der Heilige Geist, Psalmen, Johannes, Römer, Epheser, Hebräer.',
   he: 'דרשת תנ"ך ובשורה. מונחים: ישוע, המשיח, החסד, האמונה, התשובה, הישועה, רוח הקודש, הבשורה, תהלים, ישעיהו, יוחנן, הרומים, האפסים, העברים.',

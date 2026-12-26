@@ -1,17 +1,22 @@
 export interface DemoPhrase {
   /** Source language of this line (one of the supported speaker languages). */
-  language: 'en' | 'de' | 'he' | 'fr';
+  language: 'ar' | 'en' | 'de' | 'he' | 'fr';
   /** What the mock STT "hears". */
   text: string;
   /** Mock Arabic translation — direct Scripture quotations use the Van Dyke (فان دايك) text. */
   ar: string;
+  /** Mock translations for the other target languages (used when listeners pick them). */
+  en?: string;
+  de?: string;
+  he?: string;
 }
 
 /**
  * Canned demo script used by the mock providers so the full pipeline
  * (captions, RTL, audio queue, reconnect) can be exercised without API keys.
- * It models a multilingual Bible teaching session (EN / DE / HE / FR → Arabic)
- * with Van Dyke quotations.
+ * It models a multilingual Bible teaching session (Arabic / EN / DE / HE / FR →
+ * Arabic by default, plus Arabic → EN/DE/HE for listeners who pick another
+ * language) with Van Dyke quotations.
  */
 export const DEMO_PHRASES: readonly DemoPhrase[] = [
   {
@@ -83,5 +88,37 @@ export const DEMO_PHRASES: readonly DemoPhrase[] = [
     language: 'en',
     text: 'Let us go to the Lord in prayer.',
     ar: 'لنرفع قلوبنا إلى الرب في الصلاة.',
+  },
+  {
+    language: 'ar',
+    text: 'مساء الخير، وأهلًا بكم في درسنا للكتاب المقدس هذه الليلة.',
+    ar: 'مساء الخير، وأهلًا بكم في درسنا للكتاب المقدس هذه الليلة.',
+    en: 'Good evening, and welcome to our Bible study tonight.',
+    de: 'Guten Abend, und willkommen zu unserem Bibelstudium heute Abend.',
+    he: 'ערב טוב, וברוכים הבאים לשיעור המקרא שלנו הערב.',
+  },
+  {
+    language: 'ar',
+    text: 'لأنه هكذا أحب الله العالم حتى بذل ابنه الوحيد، لكي لا يهلك كل من يؤمن به، بل تكون له الحياة الأبدية.',
+    ar: 'لأنه هكذا أحب الله العالم حتى بذل ابنه الوحيد، لكي لا يهلك كل من يؤمن به، بل تكون له الحياة الأبدية.',
+    en: 'For God so loved the world that He gave His only begotten Son, that whoever believes in Him should not perish but have everlasting life.',
+    de: 'Denn also hat Gott die Welt geliebt, dass er seinen eingeborenen Sohn gab, damit alle, die an ihn glauben, nicht verloren gehen, sondern das ewige Leben haben.',
+    he: 'כי כה אהב אלהים את העולם עד כי נתן את בנו יחידו, למען כל המאמין בו לא יאבד כי אם יחיה חיי עולמים.',
+  },
+  {
+    language: 'ar',
+    text: 'الرب راعي فلا يعوزني شيء.',
+    ar: 'الرب راعي فلا يعوزني شيء.',
+    en: 'The Lord is my shepherd; I shall not want.',
+    de: 'Der HERR ist mein Hirte; mir wird nichts mangeln.',
+    he: 'יהוה רעי לא אחסר.',
+  },
+  {
+    language: 'ar',
+    text: 'لنرفع قلوبنا إلى الرب في الصلاة.',
+    ar: 'لنرفع قلوبنا إلى الرب في الصلاة.',
+    en: 'Let us go to the Lord in prayer.',
+    de: 'Lasst uns unsere Herzen im Gebet zum Herrn erheben.',
+    he: 'נשא לבבנו אל יהוה בתפילה.',
   },
 ];

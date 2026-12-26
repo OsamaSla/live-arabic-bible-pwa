@@ -150,12 +150,17 @@ describe('Custom glossary guidance for the translator', () => {
 });
 
 describe('Demo script', () => {
-  it('covers all four speaker languages and quotes Van Dyke text', () => {
+  it('covers all speaker languages (including Arabic) and quotes Van Dyke text', () => {
     const langs = new Set(DEMO_PHRASES.map((p) => p.language));
-    expect([...langs].sort()).toEqual(['de', 'en', 'fr', 'he']);
+    expect([...langs].sort()).toEqual(['ar', 'de', 'en', 'fr', 'he']);
     const john316 = corpus.verses.get(verseKey('John', 3, 16))!.text;
     const quotes = DEMO_PHRASES.filter((p) => p.ar === john316);
-    expect(quotes.length).toBeGreaterThanOrEqual(4);
+    expect(quotes.length).toBeGreaterThanOrEqual(5);
+    const arabicLines = DEMO_PHRASES.filter((p) => p.language === 'ar');
+    expect(arabicLines.length).toBeGreaterThanOrEqual(4);
+    for (const line of arabicLines) {
+      expect(line.en && line.de && line.he).toBeTruthy();
+    }
   });
 
   it('uses Arabic Van Dyke wording for the demo quotations', () => {

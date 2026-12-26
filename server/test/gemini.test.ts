@@ -29,11 +29,11 @@ describe('GeminiTranslator', () => {
       text: 'Peace be with you',
       language: 'en',
       dialect: 'msa',
-      context: [{ source: 'Hello', arabic: 'مرحبًا' }],
+      context: [{ source: 'Hello', translation: 'مرحبًا' }],
       glossary: [{ term: 'Peace', arabic: 'السلام' }],
     });
 
-    expect(result.arabic).toBe('سلام عليكم');
+    expect(result.text).toBe('سلام عليكم');
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(
@@ -55,6 +55,39 @@ describe('GeminiTranslator', () => {
       { role: 'user', parts: [{ text: 'Peace be with you' }] },
     ]);
     expect(body.generationConfig).toMatchObject({ temperature: 0.2, maxOutputTokens: 512 });
+  });
+
+  it('prompts for non-Arabic targets without Van Dyke or glossary guidance', async () => {
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: ' Good evening ' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const result = await gemini({ scripture: undefined }).translate({
+      text: 'مساء الخير',
+      language: 'ar',
+      targetLang: 'en',
+      dialect: 'gulf',
+      context: [{ source: 'مرحبًا', translation: 'Hello' }],
+      glossary: [{ term: 'Peace', arabic: 'السلام' }],
+    });
+
+    expect(result.text).toBe('Good evening');
+    const [, init] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(String(init.body)) as {
+      systemInstruction: { parts: Array<{ text: string }> };
+      contents: Array<{ role: string; parts: Array<{ text: string }> }>;
+    };
+    const system = body.systemInstruction.parts[0]?.text ?? '';
+    expect(system).toContain('into English');
+    expect(system).toContain('English');
+    expect(system).not.toContain('Van Dyke');
+    expect(system).not.toContain('Peace');
+    expect(system).toContain('Translate from Arabic into English.');
+    expect(body.contents[1]).toEqual({ role: 'model', parts: [{ text: 'Hello' }] });
   });
 
   it('throws when Gemini returns no usable text', async () => {

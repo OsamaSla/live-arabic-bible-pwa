@@ -5,14 +5,17 @@ import {
   REPORT_LIMITS,
   SOURCE_LANG_CODES,
   TARGET_DIALECT_IDS,
+  TARGET_LANG_IDS,
   type ListenerMode,
   type SourceLang,
   type TargetDialect,
+  type TargetLang,
 } from '@assembly/shared';
 
 export const sourceLangSchema = z.enum(SOURCE_LANG_CODES as [SourceLang, ...SourceLang[]]);
 export const dialectSchema = z.enum(TARGET_DIALECT_IDS as [TargetDialect, ...TargetDialect[]]);
 export const listenerModeSchema = z.enum(LISTENER_MODE_IDS as [ListenerMode, ...ListenerMode[]]);
+export const targetLangSchema = z.enum(TARGET_LANG_IDS as [TargetLang, ...TargetLang[]]);
 
 export const glossaryEntrySchema = z
   .object({
@@ -98,6 +101,7 @@ export const hostCommandSchema = z.discriminatedUnion('type', [
 
 export const listenerCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('set-mode'), mode: listenerModeSchema }).strict(),
+  z.object({ type: z.literal('set-lang'), lang: targetLangSchema }).strict(),
   z.object({ type: z.literal('leave') }).strict(),
 ]);
 

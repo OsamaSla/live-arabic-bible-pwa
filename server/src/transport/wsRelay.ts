@@ -3,11 +3,13 @@ import type { Duplex } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import WebSocket, { WebSocketServer, type RawData } from 'ws';
 import {
+  DEFAULT_TARGET_LANG,
   PROTOCOL_VERSION,
   WS_CLOSE,
   normalizeRoomCode,
   type ListenerMode,
   type ServerEvent,
+  type TargetLang,
 } from '@assembly/shared';
 import { bufferToInt16 } from '../audio/pcm';
 import { isOriginAllowed } from '../http/cors';
@@ -18,6 +20,7 @@ import {
   hostCommandSchema,
   listenerCommandSchema,
   listenerModeSchema,
+  targetLangSchema,
 } from '../validation';
 
 export interface WsRelayOptions {
@@ -203,7 +206,10 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
       url.searchParams.get('mode') ?? 'audio_captions',
     );
     const mode: ListenerMode = modeResult.success ? modeResult.data : 'audio_captions';
-    const joined = rooms.joinListener(code, mode, ws, connId);
+    const langParam = url.searchParams.get('lang');
+    const langResult = targetLangSchema.safeParse(langParam ?? DEFAULT_TARGET_LANG);
+    const lang: TargetLang = langResult.success ? langResult.data : DEFAULT_TARGET_LANG;
+    const joined = rooms.joinListener(code, mode, ws, connId, lang);
     if (!joined) return; // joinListener already sent an error and closed the socket
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
@@ -226,6 +232,10 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
       }
       if (parsed.data.type === 'set-mode') {
         if (!rooms.setListenerMode(code, ws, parsed.data.mode)) {
+          sendError(ws, 'not_in_room', 'You are not in this room.');
+        }
+      } else if (parsed.data.type === 'set-lang') {
+        if (!rooms.setListenerLang(code, ws, parsed.data.lang)) {
           sendError(ws, 'not_in_room', 'You are not in this room.');
         }
       } else {

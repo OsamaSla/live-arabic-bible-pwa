@@ -2,6 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import WebSocket from 'ws';
 import {
   AUDIO_OUT_SAMPLE_RATE,
+  DEFAULT_TARGET_LANG,
   WS_CLOSE,
   type CaptionEvent,
   type CreateSessionResponse,
@@ -12,6 +13,7 @@ import {
   type ServerEvent,
   type SessionInfo,
   type SessionSettings,
+  type TargetLang,
 } from '@assembly/shared';
 import type { Logger } from '../logger';
 import type { Providers } from '../providers/types';
@@ -34,6 +36,8 @@ interface ListenerEntry {
   id: string;
   ws: WebSocket;
   mode: ListenerMode;
+  /** Target language this listener wants captions (and browser TTS) in. */
+  lang: TargetLang;
   joinedAt: number;
 }
 
@@ -285,6 +289,7 @@ export class RoomManager {
       glossary: room.glossary,
       maxBacklog: this.deps.maxBacklog,
       logger: this.deps.logger,
+      listenerLangs: () => [...new Set([...room.listeners.values()].map((entry) => entry.lang))],
       callbacks: {
         onCaption: (caption) => {
           room.lastCaptionId = Math.max(room.lastCaptionId, caption.id);
@@ -352,7 +357,13 @@ export class RoomManager {
 
   // -------------------------------------------------------------- listeners
 
-  joinListener(code: string, mode: ListenerMode, ws: WebSocket, connId: string): boolean {
+  joinListener(
+    code: string,
+    mode: ListenerMode,
+    ws: WebSocket,
+    connId: string,
+    lang: TargetLang = DEFAULT_TARGET_LANG,
+  ): boolean {
     const room = this.rooms.get(code);
     if (!room) {
       const ended = this.ended.get(code);
@@ -364,10 +375,10 @@ export class RoomManager {
       this.reject(ws, WS_CLOSE.ROOM_FULL, 'room_full', 'This session is full.');
       return false;
     }
-    room.listeners.set(connId, { id: connId, ws, mode, joinedAt: this.now() });
+    room.listeners.set(connId, { id: connId, ws, mode, lang, joinedAt: this.now() });
     this.send(ws, this.roomState(room, 'listener'));
     this.notifyListenerCount(room);
-    this.deps.logger.info('Listener joined', { code, connId, mode });
+    this.deps.logger.info('Listener joined', { code, connId, mode, lang });
     return true;
   }
 
@@ -388,6 +399,19 @@ export class RoomManager {
       if (entry.ws === ws) {
         entry.mode = mode;
         this.send(ws, { type: 'mode-ack', mode });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  setListenerLang(code: string, ws: WebSocket, lang: TargetLang): boolean {
+    const room = this.rooms.get(code);
+    if (!room) return false;
+    for (const entry of room.listeners.values()) {
+      if (entry.ws === ws) {
+        entry.lang = lang;
+        this.send(ws, { type: 'lang-ack', lang });
         return true;
       }
     }

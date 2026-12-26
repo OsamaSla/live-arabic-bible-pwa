@@ -581,6 +581,58 @@ describe('Relay realtime pipeline', () => {
     host.sendJson({ type: 'end-session' });
     await host.waitFor((m) => m.type === 'room-ended');
   });
+
+  it('translates Arabic speech into each listener target language and tracks set-lang', async () => {
+    const { base, wsBase } = await startRelay();
+    const created = await createSession(base, { settings: { sourceLang: 'ar', dialect: 'msa' } });
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    const enListener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=audio_captions&lang=en`);
+    await enListener.opened;
+    await enListener.waitFor((m) => m.type === 'room-state');
+    const arListener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await arListener.opened;
+    await arListener.waitFor((m) => m.type === 'room-state');
+
+    const firstText = 'مساء الخير، وأهلًا بكم في درسنا للكتاب المقدس هذه الليلة.';
+    host.sendJson({ type: 'transcript', text: firstText, language: 'ar' });
+    const cap = await enListener.waitFor((m) => m.type === 'caption');
+    expect(cap).toMatchObject({
+      type: 'caption',
+      id: 1,
+      source: firstText,
+      arabic: firstText,
+      translations: {
+        ar: firstText,
+        en: 'Good evening, and welcome to our Bible study tonight.',
+      },
+      dialect: 'msa',
+      sourceLang: 'ar',
+    });
+    expect(cap.translations.de).toBeUndefined();
+    expect(cap.translations.he).toBeUndefined();
+    await arListener.waitFor((m) => m.type === 'caption' && m.id === 1);
+
+    // Switch the English listener to German: the ack arrives and the next caption is German only.
+    enListener.sendJson({ type: 'set-lang', lang: 'de' });
+    expect(await enListener.waitFor((m) => m.type === 'lang-ack')).toMatchObject({ lang: 'de' });
+    const secondText = 'الرب راعي فلا يعوزني شيء.';
+    host.sendJson({ type: 'transcript', text: secondText, language: 'ar' });
+    const second = await enListener.waitFor((m) => m.type === 'caption' && m.id === 2);
+    expect(second.translations).toEqual({
+      ar: secondText,
+      de: 'Der HERR ist mein Hirte; mir wird nichts mangeln.',
+    });
+
+    // Invalid language commands are rejected without changing the listener state.
+    enListener.sendJson({ type: 'set-lang', lang: 'xx' });
+    expect(await enListener.waitFor((m) => m.type === 'error')).toMatchObject({ code: 'bad_command' });
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
 });
 
 describe('Relay host lifecycle', () => {
