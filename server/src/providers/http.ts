@@ -49,6 +49,18 @@ export async function fetchWithTimeout(
   }
 }
 
+/** Upstream provider HTTP failure; status lets callers map 429/5xx safely. */
+export class ProviderHttpError extends Error {
+  constructor(
+    readonly label: string,
+    readonly status: number,
+    body: string,
+  ) {
+    super(`${label} failed with HTTP ${status}${body ? `: ${body}` : ''}`);
+    this.name = 'ProviderHttpError';
+  }
+}
+
 export async function assertOk(res: Response, label: string): Promise<void> {
   if (res.ok) return;
   let body = '';
@@ -57,7 +69,7 @@ export async function assertOk(res: Response, label: string): Promise<void> {
   } catch {
     // ignore body read failures
   }
-  throw new Error(`${label} failed with HTTP ${res.status}${body ? `: ${body}` : ''}`);
+  throw new ProviderHttpError(label, res.status, body);
 }
 
 export function joinUrl(base: string, path: string): string {

@@ -20,7 +20,8 @@ import {
 } from '@assembly/shared';
 import type { Logger } from '../logger';
 import type { Providers, SttProvider } from '../providers/types';
-import { toError } from '../providers/http';
+import { ProviderHttpError, toError } from '../providers/http';
+import { inferLanguageFromScript } from '../providers/stt/language';
 import { TranslationPipeline } from '../pipeline/TranslationPipeline';
 import { generateUniqueRoomCode } from './codes';
 import { ServerSttFallback } from './ServerSttFallback';
@@ -355,9 +356,16 @@ export class RoomManager {
       },
       onError: (error) => {
         this.deps.logger.warn('Fallback STT error', { code: room.code, message: error.message });
+        const status = error instanceof ProviderHttpError ? error.status : undefined;
+        const code =
+          status === 429
+            ? 'stt_rate_limited'
+            : status === 503 || (status !== undefined && status >= 500)
+              ? 'stt_unavailable'
+              : 'stt_error';
         this.send(room.host, {
           type: 'error',
-          code: 'stt_error',
+          code,
           message: error.message.slice(0, 300),
         });
       },
@@ -385,9 +393,16 @@ export class RoomManager {
         },
         onAudio: (pcm) => this.broadcastAudio(room, pcm),
         onError: (error, stage) => {
+          const status = error instanceof ProviderHttpError ? error.status : undefined;
+          const code =
+            status === 429
+              ? `${stage}_rate_limited`
+              : status === 503 || (status !== undefined && status >= 500)
+                ? `${stage}_unavailable`
+                : `${stage}_error`;
           this.send(room.host, {
             type: 'error',
-            code: `${stage}_error`,
+            code,
             message: error.message.slice(0, 300),
           });
         },
@@ -544,6 +559,7 @@ export class RoomManager {
       text = segment?.text?.trim() ?? '';
       language =
         segment?.language ??
+        inferLanguageFromScript(text) ??
         (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
     } else {
       const parts: string[] = [];
@@ -566,7 +582,9 @@ export class RoomManager {
       if (failure.error) throw failure.error;
       text = parts.join(' ').trim();
       language =
-        detected ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+        detected ??
+        inferLanguageFromScript(text) ??
+        (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
     }
     this.deps.logger.info('Host chunk transcribed', {
       code,

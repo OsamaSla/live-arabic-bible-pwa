@@ -167,6 +167,31 @@ describe('GeminiSttProvider', () => {
     expect(emptyError).not.toHaveBeenCalled();
   });
 
+  it('infers Arabic/Hebrew source language from the transcript in auto mode', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(geminiJson('وَلاَ أَنَا أَدِينُكِ'))
+      .mockResolvedValueOnce(geminiJson('שלום עליכם'))
+      .mockResolvedValueOnce(geminiJson('Peace be with you'));
+    vi.stubGlobal('fetch', mockFetch);
+
+    const provider = gemini();
+    expect(
+      await provider.transcribeAudio(tone(30), { language: 'auto', sampleRate: SAMPLE_RATE }),
+    ).toEqual({ text: 'وَلاَ أَنَا أَدِينُكِ', language: 'ar' });
+    expect(
+      await provider.transcribeAudio(tone(30), { language: 'auto', sampleRate: SAMPLE_RATE }),
+    ).toEqual({ text: 'שלום עליכם', language: 'he' });
+    expect(
+      await provider.transcribeAudio(tone(30), { language: 'auto', sampleRate: SAMPLE_RATE }),
+    ).toEqual({ text: 'Peace be with you' });
+
+    const body = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body)) as {
+      contents: Array<{ parts: Array<{ text?: string }> }>;
+    };
+    expect(body.contents[0]?.parts[1]?.text).toContain('usually Arabic or English');
+  });
+
   it('surfaces upstream HTTP errors via onError without rejecting end()', async () => {
     vi.stubGlobal(
       'fetch',

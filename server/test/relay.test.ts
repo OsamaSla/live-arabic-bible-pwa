@@ -750,7 +750,10 @@ describe('Relay server STT fallback', () => {
     vi.unstubAllGlobals();
   });
 
-  function stubGeminiFetch(reply: () => string): Array<{ url: string; init: RequestInit }> {
+  function stubGeminiFetch(
+    reply: () => string,
+    status = 200,
+  ): Array<{ url: string; init: RequestInit }> {
     const realFetch = globalThis.fetch.bind(globalThis);
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const mockFetch = vi.fn(async (input: any, init?: any) => {
@@ -758,8 +761,10 @@ describe('Relay server STT fallback', () => {
       if (url.startsWith('https://gemini.test/')) {
         calls.push({ url, init: init as RequestInit });
         return new Response(
-          JSON.stringify({ candidates: [{ content: { parts: [{ text: reply() }] } }] }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } },
+          status === 200
+            ? JSON.stringify({ candidates: [{ content: { parts: [{ text: reply() }] } }] })
+            : JSON.stringify({ error: { code: status, message: 'provider busy' } }),
+          { status, headers: { 'Content-Type': 'application/json' } },
         );
       }
       return realFetch(input, init);
@@ -768,8 +773,8 @@ describe('Relay server STT fallback', () => {
     return calls;
   }
 
-  async function startFallbackRelay(reply: () => string = () => 'God is love') {
-    const calls = stubGeminiFetch(reply);
+  async function startFallbackRelay(reply: () => string = () => 'God is love', geminiStatus = 200) {
+    const calls = stubGeminiFetch(reply, geminiStatus);
     const started = await startRelay(
       {
         PROVIDER_MODE: 'auto',
@@ -1084,6 +1089,70 @@ describe('Relay server STT fallback', () => {
 
     host2.sendJson({ type: 'end-session' });
     await host2.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('echoes auto-detected Arabic chunks without an extra MT call and maps 429/503 provider errors', async () => {
+    const arabic = 'ولا أنا أدينك';
+    const { base, wsBase, calls } = await startFallbackRelay(() => arabic);
+    const created = await createSession(base, { settings: { sourceLang: 'auto', dialect: 'msa' } });
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    const res = await postJson<{ ok: boolean; text: string; language?: string }>(
+      `${base}/api/sessions/${created.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': created.hostToken },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.language).toBe('ar');
+    const caption = await listener.waitFor((m) => m.type === 'caption');
+    expect(caption).toMatchObject({
+      source: arabic,
+      arabic,
+      sourceLang: 'ar',
+      translations: { ar: arabic },
+    });
+    expect(calls).toHaveLength(1);
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+
+    // Upstream rate limit / outage is surfaced with safe retryable codes.
+    const limited = await startFallbackRelay(() => 'unused', 429);
+    const room429 = await createSession(limited.base);
+    const host429 = connect(`${limited.wsBase}/ws?room=${room429.code}&role=host&token=${room429.hostToken}`);
+    await host429.opened;
+    await host429.waitFor((m) => m.type === 'room-state');
+    const res429 = await postJson<{ error: { code: string } }>(
+      `${limited.base}/api/sessions/${room429.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': room429.hostToken },
+    );
+    expect(res429.status).toBe(429);
+    expect(res429.body.error.code).toBe('provider_rate_limited');
+    host429.sendJson({ type: 'end-session' });
+    await host429.waitFor((m) => m.type === 'room-ended');
+
+    const unavailable = await startFallbackRelay(() => 'unused', 503);
+    const room503 = await createSession(unavailable.base);
+    const host503 = connect(
+      `${unavailable.wsBase}/ws?room=${room503.code}&role=host&token=${room503.hostToken}`,
+    );
+    await host503.opened;
+    await host503.waitFor((m) => m.type === 'room-state');
+    const res503 = await postJson<{ error: { code: string } }>(
+      `${unavailable.base}/api/sessions/${room503.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': room503.hostToken },
+    );
+    expect(res503.status).toBe(503);
+    expect(res503.body.error.code).toBe('provider_unavailable');
+    host503.sendJson({ type: 'end-session' });
+    await host503.waitFor((m) => m.type === 'room-ended');
   });
 
   it('rejects chunk transcription with bad auth, invalid payloads, or no fallback provider', async () => {

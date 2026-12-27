@@ -13,7 +13,7 @@ import {
 import type { Config } from './config';
 import { createLogger, type Logger } from './logger';
 import { selectProviders, type SelectedProviders } from './providers/select';
-import { toError } from './providers/http';
+import { ProviderHttpError, toError } from './providers/http';
 import { RoomCapacityError, RoomManager } from './rooms/RoomManager';
 import { attachWebSocket, type WsRelay } from './transport/wsRelay';
 import {
@@ -344,6 +344,22 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
         code,
         message: toError(err).message.slice(0, 200),
       });
+      if (err instanceof ProviderHttpError) {
+        if (err.status === 429) {
+          throw new HttpError(
+            429,
+            'provider_rate_limited',
+            'Transcription provider rate limit reached. Retry shortly.',
+          );
+        }
+        if (err.status === 503 || err.status >= 500) {
+          throw new HttpError(
+            503,
+            'provider_unavailable',
+            'Transcription provider is temporarily unavailable. Retry shortly.',
+          );
+        }
+      }
       throw new HttpError(502, 'stt_failed', 'Server-side transcription failed.');
     }
   };
