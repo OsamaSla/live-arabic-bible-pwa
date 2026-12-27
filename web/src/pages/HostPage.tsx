@@ -150,6 +150,44 @@ function clampFont(value: number): number {
   return Math.max(MIN_FONT, Math.min(MAX_FONT, Math.round(value)));
 }
 
+interface TranscribeFailureInfo {
+  code: string;
+  status: number | null;
+  /** Provider/network hiccups are retried without abandoning chunk mode. */
+  transient: boolean;
+}
+
+function classifyTranscribeFailure(error: unknown): TranscribeFailureInfo {
+  if (error instanceof ApiError) {
+    const status = error.status > 0 ? error.status : null;
+    const code = error.code || (status ? String(status) : 'network');
+    const transient =
+      status === null ||
+      status === 429 ||
+      status >= 500 ||
+      code === 'provider_rate_limited' ||
+      code === 'provider_unavailable' ||
+      code === 'rate_limited' ||
+      code === 'network' ||
+      code === 'stt_failed';
+    return { code, status, transient };
+  }
+  if (error instanceof Error) {
+    return { code: error.name || 'error', status: null, transient: false };
+  }
+  return { code: 'error', status: null, transient: false };
+}
+
+function transcribeFailureNotice(info: TranscribeFailureInfo): string {
+  if (info.status === 429 || info.code === 'provider_rate_limited' || info.code === 'rate_limited') {
+    return `خدمة التعرّف على الكلام مزدحمة مؤقتًا (${info.code})؛ ستُستأنف الترجمة تلقائيًا مع الجملة التالية.`;
+  }
+  if (info.status !== null && info.status >= 500) {
+    return `خدمة التعرّف على الكلام غير متاحة مؤقتًا (${info.code})؛ ستُستأنف الترجمة تلقائيًا مع الجملة التالية.`;
+  }
+  return `تعذّر إرسال الجملة إلى الخادم (${info.code})؛ ستُستأنف الترجمة تلقائيًا مع الجملة التالية.`;
+}
+
 function initialSourceLang(): SourceLang {
   const stored = readStored(LS_LANG);
   return stored && SOURCE_LANGS.some((l) => l.code === stored)
@@ -477,13 +515,58 @@ export default function HostPage() {
     chunkFailuresRef.current = 0;
     const fallback = new ChunkSttFallback({
       onChunk: async (pcm) => {
-        if (phaseRef.current !== 'studio' || chunkSttRef.current !== fallback) return;
-        const result = await transcribeSessionChunk(active.code, token, pcm);
-        chunkFailuresRef.current = 0;
-        setLastSttErrorCode(null);
-        if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
-          pushSttDiag('relay', 'chunk-result', { detail: result.text.trim() ? 'text' : 'empty' });
+        const retryDelays = [0, 2000, 5000];
+        let lastError: unknown = null;
+        for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+          if (phaseRef.current !== 'studio' || chunkSttRef.current !== fallback) return;
+          const delay = retryDelays[attempt] ?? 0;
+          if (delay > 0) await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
+          if (phaseRef.current !== 'studio' || chunkSttRef.current !== fallback) return;
+          try {
+            const result = await transcribeSessionChunk(active.code, token, pcm);
+            chunkFailuresRef.current = 0;
+            setLastSttErrorCode(null);
+            setNotice((current) =>
+              current &&
+              (current.startsWith('خدمة التعرّف') ||
+                current.startsWith('تعذّر إرسال الجملة') ||
+                current.startsWith('خدمة الترجمة'))
+                ? null
+                : current,
+            );
+            if (phaseRef.current === 'studio' && chunkSttRef.current === fallback) {
+              pushSttDiag('relay', 'chunk-result', {
+                detail: result.text.trim() ? 'text' : 'empty',
+              });
+            }
+            return;
+          } catch (err) {
+            lastError = err;
+            const info = classifyTranscribeFailure(err);
+            if (!info.transient) break;
+            if (attempt < retryDelays.length - 1) {
+              pushSttDiag('client', 'chunk-retry', {
+                code: info.code,
+                detail: `${retryDelays[attempt + 1]}ms`,
+              });
+              setLastSttErrorCode(info.code);
+              setNotice(transcribeFailureNotice(info).replace('ستُستأنف الترجمة تلقائيًا مع الجملة التالية.', 'تجري إعادة المحاولة تلقائيًا…'));
+              continue;
+            }
+            // Provider rate-limit/overload: keep chunk mode (WS streaming uses
+            // the same provider) and let the next utterance try again.
+            pushSttDiag('relay', 'chunk-error', {
+              code: info.code,
+              detail: 'retries-exhausted',
+            });
+            setLastSttErrorCode(info.code);
+            setNotice(transcribeFailureNotice(info));
+            return;
+          }
         }
+        // Non-transient error (e.g. old relay without /transcribe): let the
+        // fallback handler count it and switch to WS streaming after 2 failures.
+        if (lastError) throw lastError;
       },
       onDiagnostic: (event) => {
         pushSttDiag('chunk', event.type, {
@@ -496,19 +579,20 @@ export default function HostPage() {
       onError: (error) => {
         if (chunkSttRef.current !== fallback) return;
         chunkFailuresRef.current += 1;
+        const info = classifyTranscribeFailure(error);
         pushSttDiag('chunk', 'chunk-error', {
-          code: error.name || 'error',
+          code: info.code,
           detail: error.message.slice(0, 120),
         });
         if (chunkFailuresRef.current >= 2) {
           startRelayWsFallback('chunk-failed');
         } else {
-          setNotice('تعذّر إرسال الجملة إلى الخادم؛ تجري إعادة المحاولة تلقائيًا.');
+          setNotice(`تعذّر إرسال الجملة إلى الخادم (${info.code})؛ تجري إعادة المحاولة تلقائيًا.`);
         }
       },
       segmenter: {
-        // Record until the speaker pauses, capped at 15 s; manual flush sends sooner.
-        endSilenceMs: 900,
+        // Record until the speaker pauses (~1.4 s), capped at 15 s; manual flush sends sooner.
+        endSilenceMs: 1400,
         maxSegmentMs: 15_000,
         minSpeechMs: 220,
         preRollMs: 200,
@@ -1018,6 +1102,18 @@ export default function HostPage() {
           setNotice('تعذّر تشغيل خط الترجمة على الخادم. تحقّق من إعدادات مزوّدات الخدمة ثم أعد إنشاء الجلسة.');
         } else if (ev.code === 'mt_error') {
           setNotice('تعذّرت ترجمة أحد المقاطع. إن تكرّر ذلك فتحقّق من إعدادات مزوّد الترجمة على الخادم.');
+        } else if (ev.code === 'mt_rate_limited' || ev.code === 'mt_unavailable') {
+          setNotice(
+            ev.code === 'mt_rate_limited'
+              ? 'خدمة الترجمة مزدحمة مؤقتًا (mt_rate_limited)؛ قد تتأخر بعض الترجمات. ستُستأنف تلقائيًا مع الجمل التالية.'
+              : 'خدمة الترجمة غير متاحة مؤقتًا (mt_unavailable)؛ ستُستأنف تلقائيًا مع الجمل التالية.',
+          );
+        } else if (ev.code === 'stt_rate_limited' || ev.code === 'stt_unavailable') {
+          setNotice(
+            ev.code === 'stt_rate_limited'
+              ? 'خدمة التعرّف على الكلام مزدحمة مؤقتًا (stt_rate_limited)؛ ستُستأنف الترجمة تلقائيًا مع الجملة التالية.'
+              : 'خدمة التعرّف على الكلام غير متاحة مؤقتًا (stt_unavailable)؛ ستُستأنف الترجمة تلقائيًا مع الجملة التالية.',
+          );
         } else if (ev.code === 'tts_error') {
           setNotice('تعذّر توليد الصوت لأحد المقاطع، لكن الترجمة النصية ما زالت تصل للمستمعين.');
         } else if (ev.code === 'stt_error') {
@@ -2147,9 +2243,9 @@ export default function HostPage() {
                   ترجمة الجملة الآن
                 </button>
                 <p className="field-hint">
-                  يسجّل النظام جملتك حتى تتوقّف عن الكلام لثانية تقريبًا (بحد أقصى ١٥ ثانية) ثم يرسلها
-                  كاملة للتعرّف على الكلام والترجمة والبث. اضغط «ترجمة الجملة الآن» لإرسال ما سجّلته
-                  فورًا.
+                  يسجّل النظام جملتك حتى تتوقّف عن الكلام لنحو ثانية ونصف (بحد أقصى ١٥ ثانية) ثم يرسل
+                  الجملة كاملة للتعرّف على الكلام والترجمة والبث، لتحسين الدقة وتقليل استهلاك الخدمة.
+                  اضغط «ترجمة الجملة الآن» لإرسال ما سجّلته فورًا.
                 </p>
               </>
             ) : null}

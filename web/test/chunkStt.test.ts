@@ -57,7 +57,7 @@ describe('utterance chunk STT fallback', () => {
 
   it('waits for a 15 s max cap and end-of-thought silence by default', () => {
     expect(UTTERANCE_SEGMENT_MS).toBe(15_000);
-    expect(UTTERANCE_END_SILENCE_MS).toBe(900);
+    expect(UTTERANCE_END_SILENCE_MS).toBe(1400);
   });
 
   it('cuts a complete utterance when silence follows speech and keeps a short tail', () => {
@@ -71,11 +71,11 @@ describe('utterance chunk STT fallback', () => {
     };
     feed(silence(120));
     feed(tone(600));
-    // 700 ms silence is not enough to finalize an end-of-thought segment.
-    feed(silence(700));
+    // 1000 ms silence is not enough to finalize an end-of-thought segment.
+    feed(silence(1000));
     expect(frames).toHaveLength(0);
-    // Crossing 900 ms silence emits the speech segment.
-    feed(silence(260));
+    // Crossing the 1400 ms silence threshold emits the speech segment.
+    feed(silence(460));
     expect(frames).toHaveLength(1);
     const segment = frames[0]!;
     // Trimmed to last speech frame + 150 ms tail (not the full 960 ms silence).

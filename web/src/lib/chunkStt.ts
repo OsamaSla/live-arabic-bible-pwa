@@ -93,9 +93,13 @@ export interface PcmSpeechSegmenterOptions {
   onSpeechChange?: (speaking: boolean) => void;
 }
 
-/** End-of-thought silence + hard cap for complete utterance segments. */
+/**
+ * End-of-thought silence + hard cap for complete utterance segments.
+ * ~1.4 s keeps natural mid-sentence pauses together so STT gets enough audio
+ * context (short 2-4 s slices misheard words and multiplied API calls/quotas).
+ */
 export const UTTERANCE_SEGMENT_MS = 15_000;
-export const UTTERANCE_END_SILENCE_MS = 900;
+export const UTTERANCE_END_SILENCE_MS = 1400;
 
 /**
  * Speech-aware PCM segmenter for the chunked STT fallback.
