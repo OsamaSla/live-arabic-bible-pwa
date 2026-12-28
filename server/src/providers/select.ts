@@ -11,7 +11,6 @@ import { GeminiSttProvider } from './stt/gemini';
 import { MockTranslator } from './mt/mock';
 import { OpenAiTranslator } from './mt/openai';
 import { GeminiTranslator } from './mt/gemini';
-import { CoarenaTranslator } from './mt/coarena';
 
 import { MockTtsProvider } from './tts/mock';
 import { OpenAiTtsProvider } from './tts/openai';
@@ -45,7 +44,6 @@ export interface SelectedProviders extends Providers {
 export function selectProviders(cfg: Config): SelectedProviders {
   const timeoutMs = cfg.PROVIDER_TIMEOUT_MS;
   const openaiKey = cfg.OPENAI_API_KEY;
-  const coarenaKey = cfg.COARENA_API_KEY;
   const deepgramKey = cfg.DEEPGRAM_API_KEY;
   const elevenKey = cfg.ELEVENLABS_API_KEY;
   const elevenVoice = cfg.ELEVENLABS_VOICE_ID;
@@ -150,26 +148,9 @@ export function selectProviders(cfg: Config): SelectedProviders {
   } else {
     const choice =
       cfg.MT_PROVIDER === 'auto'
-        ? coarenaKey
-          ? 'coarena'
-          : cfg.GEMINI_API_KEY
-            ? 'gemini'
-            : openaiKey
-              ? 'openai'
-              : 'mock'
+        ? (cfg.GEMINI_API_KEY ? 'gemini' : openaiKey ? 'openai' : 'mock')
         : cfg.MT_PROVIDER;
     switch (choice) {
-      case 'coarena':
-        // Coarena's free Model API speaks OpenAI chat/completions; reuse the
-        // OpenAI-compatible adapter for MT + biblical context classification.
-        mt = new CoarenaTranslator({
-          apiKey: requireKey('COARENA_API_KEY', coarenaKey),
-          baseUrl: cfg.COARENA_BASE_URL,
-          model: cfg.COARENA_MT_MODEL,
-          timeoutMs,
-          scripture,
-        });
-        break;
       case 'openai':
         mt = new OpenAiTranslator({
           apiKey: requireKey('OPENAI_API_KEY', openaiKey),

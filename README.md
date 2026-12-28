@@ -137,13 +137,12 @@ See [`server/.env.example`](server/.env.example) for every variable, default and
 | --- | --- | --- | --- |
 | STT | Deepgram → OpenAI → browser | `deepgram`, `openai`, `browser`, `mock` | `DEEPGRAM_API_KEY` or `OPENAI_API_KEY` (browser needs none) |
 | Fallback STT (browser-STT rooms / `/transcribe`) | Deepgram Nova-3 → Gemini → OpenAI → none | `deepgram`, `gemini`, `openai`, `auto` | `DEEPGRAM_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY` |
-| MT | Coarena → Gemini → OpenAI-compatible chat → mock | `coarena`, `gemini`, `openai`, `mock` | `COARENA_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY` |
+| MT | Gemini → OpenAI-compatible chat → mock | `gemini`, `openai`, `mock` | `GEMINI_API_KEY` or `OPENAI_API_KEY` |
 | TTS | ElevenLabs (key + voice ID) → OpenAI → browser | `elevenlabs`, `openai`, `browser`, `mock` | `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID`, or `OPENAI_API_KEY` |
 
 - `PROVIDER_MODE=auto` (default): use a real provider where credentials exist; other stages fall back to mock. `demoMode` is true whenever any stage is mock.
 - `PROVIDER_MODE=mock`: force mocks everywhere — the local demo path.
 - `PROVIDER_MODE=live`: every stage must be real; missing keys fail startup with `ConfigError`.
-- `COARENA_API_KEY` enables Coarena's free OpenAI-compatible Model API (`COARENA_BASE_URL=https://coarena.ai/api/v1`, `COARENA_MT_MODEL=gpt-6-1-sol`) for Arabic MT and session-context classification, taking the text-generation load off Gemini. Coarena has no audio transcription endpoint; STT still uses browser Web Speech, Gemini, or Deepgram. Feedback can be posted to `POST /api/v1/feedback` with `{request_id, rating}` when a human rates a reply.
 - `FALLBACK_STT_PROVIDER=auto` strengthens relay-side transcription for mobile hosts and desktop auto-detect without changing `STT_PROVIDER=browser`: with `DEEPGRAM_API_KEY`, Deepgram `nova-3-general` (Arabic + dialects, one-shot REST + streaming, glossary/session `keyterm` boosting) takes over automatically; otherwise Gemini then OpenAI are used. `DEEPGRAM_ENDPOINTING_MS` (default 650) tunes streaming finalisation.
 - `OPENAI_BASE_URL` lets the OpenAI-compatible adapters target other compatible endpoints. `OPENAI_STT_PROMPT` optionally overrides the built-in per-language Bible vocabulary prompts. `TTS_MAX_CHARS` caps per-caption TTS input (default 600).
 - `ALLOWED_ORIGINS` is a comma-separated allow-list for REST CORS and WebSocket upgrades (default `http://localhost:5173,http://127.0.0.1:5173`). `*` exists for short-lived testing only.

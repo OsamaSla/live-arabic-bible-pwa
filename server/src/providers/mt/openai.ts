@@ -31,7 +31,7 @@ export interface OpenAiTranslatorConfig {
 
 /** OpenAI-compatible chat-completions translator (works with any compatible gateway via OPENAI_BASE_URL). */
 export class OpenAiTranslator implements TranslatorProvider {
-  readonly name: string = 'openai';
+  readonly name = 'openai';
 
   constructor(private readonly cfg: OpenAiTranslatorConfig) {}
 
