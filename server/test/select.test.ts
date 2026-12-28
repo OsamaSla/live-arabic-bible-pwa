@@ -27,6 +27,20 @@ describe('fallback STT provider selection', () => {
     expect(cfg.DEEPGRAM_ENDPOINTING_MS).toBe(650);
   });
 
+  it('selects Coarena free Model API for MT/context classification when COARENA_API_KEY is set', () => {
+    const cfg = loadConfig(baseEnv({ MT_PROVIDER: 'auto', COARENA_API_KEY: 'coa_test' }));
+    const mt = selectProviders(cfg).mt as unknown as {
+      name: string;
+      cfg: { apiKey: string; baseUrl: string; model: string };
+    };
+    expect(mt.name).toBe('coarena');
+    expect(mt.cfg).toMatchObject({
+      apiKey: 'coa_test',
+      baseUrl: 'https://coarena.ai/api/v1',
+      model: 'gpt-6-1-sol',
+    });
+  });
+
   it('respects explicit FALLBACK_STT_PROVIDER and mock mode', () => {
     const forced = loadConfig(
       baseEnv({ GEMINI_API_KEY: 'gemini-key', FALLBACK_STT_PROVIDER: 'gemini' }),

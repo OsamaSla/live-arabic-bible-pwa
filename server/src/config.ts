@@ -28,11 +28,15 @@ const envSchema = z.object({
   STT_PROVIDER: z.enum(['auto', 'browser', 'mock', 'openai', 'deepgram']).default('auto'),
   /** STT used on the relay when host browser speech is silent/errors (/transcribe + streaming fallback). */
   FALLBACK_STT_PROVIDER: z.enum(['auto', 'gemini', 'deepgram', 'openai']).default('auto'),
-  MT_PROVIDER: z.enum(['auto', 'gemini', 'openai', 'mock']).default('auto'),
+  MT_PROVIDER: z.enum(['auto', 'gemini', 'coarena', 'openai', 'mock']).default('auto'),
   TTS_PROVIDER: z.enum(['auto', 'browser', 'mock', 'openai', 'elevenlabs']).default('auto'),
 
   OPENAI_API_KEY: optionalKey,
   GEMINI_API_KEY: optionalKey,
+  /** Coarena free Model API (OpenAI-compatible chat/completions; no audio STT endpoint). */
+  COARENA_API_KEY: optionalKey,
+  COARENA_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().default('https://coarena.ai/api/v1')),
+  COARENA_MT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('gpt-6-1-sol')),
   OPENAI_BASE_URL: z.preprocess(emptyToUndefined, z.string().url().default('https://api.openai.com/v1')),
   GEMINI_BASE_URL: z.preprocess(emptyToUndefined, z.string().default('https://generativelanguage.googleapis.com/v1beta')),
   OPENAI_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('whisper-1')),
