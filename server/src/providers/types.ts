@@ -28,6 +28,9 @@ export interface SttTranscribeOptions {
   /** 'auto' or a language code from SOURCE_LANGS. */
   language: string;
   sampleRate: number;
+  /** Optional terms to boost recognition (Deepgram Nova-3 keyterm; ignored elsewhere). */
+  keyterms?: string[];
+  signal?: AbortSignal;
 }
 
 export interface SttProvider {

@@ -78,6 +78,8 @@ export function selectProviders(cfg: Config): SelectedProviders {
         stt = new DeepgramSttProvider({
           apiKey: requireKey('DEEPGRAM_API_KEY', deepgramKey),
           model: cfg.DEEPGRAM_STT_MODEL,
+          endpointingMs: cfg.DEEPGRAM_ENDPOINTING_MS,
+          timeoutMs,
         });
         break;
       case 'openai':
@@ -91,30 +93,51 @@ export function selectProviders(cfg: Config): SelectedProviders {
         break;
       case 'browser':
         stt = new BrowserSttProvider();
-        // Mobile browsers may expose SpeechRecognition yet never emit text.
-        // Reuse the configured Gemini key (or OpenAI key) for relay-side audio
-        // transcription when host audio arrives without browser transcripts.
-        if (cfg.GEMINI_API_KEY) {
-          fallbackStt = new GeminiSttProvider({
-            apiKey: cfg.GEMINI_API_KEY,
-            ...(cfg.GEMINI_BASE_URL ? { baseUrl: cfg.GEMINI_BASE_URL } : {}),
-            model: cfg.GEMINI_STT_MODEL,
-            timeoutMs,
-          });
-        } else if (openaiKey) {
-          fallbackStt = new OpenAiSttProvider({
-            apiKey: openaiKey,
-            baseUrl: cfg.OPENAI_BASE_URL,
-            model: cfg.OPENAI_STT_MODEL,
-            timeoutMs,
-            ...(cfg.OPENAI_STT_PROMPT ? { prompt: cfg.OPENAI_STT_PROMPT } : {}),
-          });
-        }
         break;
       case 'mock':
         if (forceLive) throw new ConfigError('PROVIDER_MODE=live cannot use the mock STT provider.');
         stt = new MockSttProvider();
         break;
+    }
+  }
+
+  // ----- Relay-side fallback STT (chunked REST + streaming fallback) -----
+  // Deepgram Nova-3 Arabic is preferred when a key is present; Gemini and
+  // OpenAI remain zero-configuration fallbacks. This keeps STT_PROVIDER=browser
+  // (host Web Speech fast path) while strengthening server transcription.
+  if (!forceMock && stt.name === 'browser') {
+    const choice =
+      cfg.FALLBACK_STT_PROVIDER === 'auto'
+        ? deepgramKey
+          ? 'deepgram'
+          : cfg.GEMINI_API_KEY
+            ? 'gemini'
+            : openaiKey
+              ? 'openai'
+              : null
+        : cfg.FALLBACK_STT_PROVIDER;
+    if (choice === 'deepgram') {
+      fallbackStt = new DeepgramSttProvider({
+        apiKey: requireKey('DEEPGRAM_API_KEY', deepgramKey),
+        model: cfg.DEEPGRAM_STT_MODEL,
+        endpointingMs: cfg.DEEPGRAM_ENDPOINTING_MS,
+        timeoutMs,
+      });
+    } else if (choice === 'gemini') {
+      fallbackStt = new GeminiSttProvider({
+        apiKey: requireKey('GEMINI_API_KEY', cfg.GEMINI_API_KEY),
+        ...(cfg.GEMINI_BASE_URL ? { baseUrl: cfg.GEMINI_BASE_URL } : {}),
+        model: cfg.GEMINI_STT_MODEL,
+        timeoutMs,
+      });
+    } else if (choice === 'openai') {
+      fallbackStt = new OpenAiSttProvider({
+        apiKey: requireKey('OPENAI_API_KEY', openaiKey),
+        baseUrl: cfg.OPENAI_BASE_URL,
+        model: cfg.OPENAI_STT_MODEL,
+        timeoutMs,
+        ...(cfg.OPENAI_STT_PROMPT ? { prompt: cfg.OPENAI_STT_PROMPT } : {}),
+      });
     }
   }
 

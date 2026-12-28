@@ -26,6 +26,8 @@ const envSchema = z.object({
   /** auto = use a real provider when its key exists, otherwise the demo mock. mock = force demo. live = require real keys. */
   PROVIDER_MODE: z.enum(['auto', 'mock', 'live']).default('auto'),
   STT_PROVIDER: z.enum(['auto', 'browser', 'mock', 'openai', 'deepgram']).default('auto'),
+  /** STT used on the relay when host browser speech is silent/errors (/transcribe + streaming fallback). */
+  FALLBACK_STT_PROVIDER: z.enum(['auto', 'gemini', 'deepgram', 'openai']).default('auto'),
   MT_PROVIDER: z.enum(['auto', 'gemini', 'openai', 'mock']).default('auto'),
   TTS_PROVIDER: z.enum(['auto', 'browser', 'mock', 'openai', 'elevenlabs']).default('auto'),
 
@@ -45,7 +47,10 @@ const envSchema = z.object({
   TTS_MAX_CHARS: z.coerce.number().int().min(50).max(5000).default(600),
 
   DEEPGRAM_API_KEY: optionalKey,
-  DEEPGRAM_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('nova-2')),
+  /** Nova-3 general supports Arabic + dialects and auto language detection; override for regional models. */
+  DEEPGRAM_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('nova-3-general')),
+  /** Streaming endpointing for Deepgram in ms (silence before finalising a segment). */
+  DEEPGRAM_ENDPOINTING_MS: z.coerce.number().int().min(100).max(5000).default(650),
 
   ELEVENLABS_API_KEY: optionalKey,
   ELEVENLABS_VOICE_ID: optionalStr,

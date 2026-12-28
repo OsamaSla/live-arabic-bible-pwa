@@ -571,10 +571,19 @@ export class RoomManager {
     let language: string | undefined;
     if (provider.transcribeAudio) {
       // One complete utterance segment -> one STT request (no double
-      // endpointing, no dropped sentences, lower latency).
+      // endpointing, no dropped sentences, lower latency). Deepgram Nova-3 can
+      // boost host glossary + detected session key terms (plain terms only).
+      const keyterms = [
+        ...room.glossary.map((entry) => entry.term),
+        ...(room.sessionContext?.keyTerms ?? []),
+      ]
+        .map((term) => term.replace(/\s+/g, ' ').trim().slice(0, 60))
+        .filter(Boolean)
+        .slice(0, 40);
       const segment = await provider.transcribeAudio(pcm, {
         language: requestedLanguage ?? 'auto',
         sampleRate: AUDIO_IN_SAMPLE_RATE,
+        keyterms,
       });
       text = segment?.text?.trim() ?? '';
       language =
