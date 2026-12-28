@@ -647,6 +647,7 @@ export default function HostPage() {
     if (chunkSttRef.current) return true;
     if (!sttFallbackAvailableRef.current) return false;
     stopNoTranscriptWatchdog();
+    stopBrowserStt();
     if (ChunkSttFallback.isSupported() && captureRef.current) {
       if (startChunkStt(reason)) return true;
     }
@@ -1189,8 +1190,15 @@ export default function HostPage() {
     setSpeaking(false);
     setTranslating(false);
     setSessionContext(null);
-    const useServerUtterance = useBrowserStt && fallbackAvailable;
-    const mobileDirect = useServerUtterance && shouldUseServerSttFirst();
+    const mobileDirect = shouldUseServerSttFirst();
+    // Desktop with an explicit source language uses the browser's streaming
+    // SpeechRecognition as authoritative (better Arabic accuracy, no extra
+    // Gemini quota). Auto-detect and mobile use server utterance STT with
+    // sticky language detection; browser STT on desktop auto is preview only.
+    const useServerUtterance =
+      useBrowserStt &&
+      fallbackAvailable &&
+      (mobileDirect || sourceLang === 'auto' || !BrowserStt.isSupported());
     transcriptRef.current = new Map();
     startedAtRef.current = 0;
 
@@ -1268,8 +1276,10 @@ export default function HostPage() {
       }
       if (mobileDirect) setNotice(SERVER_STT_NOTICE);
     } else if (useBrowserStt) {
+      // Explicit desktop source language: Web Speech is authoritative and the
+      // mic also streams to the relay so the watchdog fallback has audio ready.
       previewOnlyRef.current = false;
-      wsPcmStreamRef.current = false;
+      wsPcmStreamRef.current = fallbackAvailable;
       ensureBrowserStt(sourceLang, speakerDialect)?.start();
     } else {
       previewOnlyRef.current = false;
@@ -1486,6 +1496,9 @@ export default function HostPage() {
       setLevel(0);
       setSpeaking(false);
       clearPreview();
+      pushSttDiag('client', 'manual-pause');
+    } else {
+      pushSttDiag('client', 'manual-resume');
     }
     if (clientSttRef.current) {
       if (next) {
@@ -1675,7 +1688,8 @@ export default function HostPage() {
               <SourceLangChips value={sourceLang} onChange={setSourceLang} disabled={starting} />
               <p className="field-hint">
                 مع «اكتشاف تلقائي» يتعرّف النظام على لغة كل جملة: العربية، الإنجليزية، الألمانية، العبرية أو
-                الفرنسية.
+                الفرنسية. لأفضل دقة وسرعة في التعرّف على العربية من الحاسوب، اختر «العربية» بدلًا من الاكتشاف
+                التلقائي.
               </p>
               <p className="field-hint field-hint-icon">
                 <IconBook size={15} />

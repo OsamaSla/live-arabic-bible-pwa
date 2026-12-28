@@ -1118,6 +1118,21 @@ describe('Relay server STT fallback', () => {
     });
     expect(calls).toHaveLength(1);
 
+    // Sticky auto-detect: the next chunk receives the detected Arabic language hint,
+    // preventing short accented Arabic segments from drifting into other languages.
+    const res2 = await postJson<{ ok: boolean; language?: string }>(
+      `${base}/api/sessions/${created.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': created.hostToken },
+    );
+    expect(res2.status).toBe(200);
+    expect(res2.body.language).toBe('ar');
+    expect(calls).toHaveLength(2);
+    const secondBody = JSON.parse(String(calls[1]?.init.body)) as {
+      contents: Array<{ parts: Array<{ text?: string }> }>;
+    };
+    expect(secondBody.contents[0]?.parts[1]?.text).toContain('speaking Arabic');
+
     host.sendJson({ type: 'end-session' });
     await host.waitFor((m) => m.type === 'room-ended');
 

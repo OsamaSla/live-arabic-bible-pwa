@@ -72,6 +72,8 @@ interface Room {
   chunkSttActive: boolean;
   /** Background-detected biblical context for this session (in-memory only). */
   sessionContext: SessionContext | null;
+  /** Sticky detected source language for auto-detect sessions (STT hints). */
+  lastSttLanguage: string | null;
   /** Last authoritative host/relay transcript for duplicate suppression. */
   lastHostTranscriptText: string;
   lastHostTranscriptAt: number;
@@ -192,6 +194,7 @@ export class RoomManager {
       hostAudioSeen: false,
       chunkSttActive: false,
       sessionContext: null,
+      lastSttLanguage: null,
       lastHostTranscriptText: '',
       lastHostTranscriptAt: 0,
       lastServerTranscriptText: '',
@@ -350,8 +353,8 @@ export class RoomManager {
       logger: this.deps.logger,
       onFinal: (text, language) => {
         if (this.rooms.get(room.code) !== room) return;
-        const resolved =
-          language ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+        const resolved = language ?? inferLanguageFromScript(text) ?? room.lastSttLanguage ?? undefined;
+        this.rememberSttLanguage(room, resolved);
         this.pushServerTranscript(room, text, resolved);
       },
       onError: (error) => {
@@ -472,6 +475,21 @@ export class RoomManager {
     return true;
   }
 
+  /**
+   * In auto-detect sessions, remember the source language inferred from STT so
+   * the next chunk/stream gets a language hint (prevents drift into unrelated
+   * languages on short or accented Arabic audio).
+   */
+  private rememberSttLanguage(room: Room, language?: string): void {
+    if (!language || room.settings.sourceLang !== 'auto') return;
+    if (room.lastSttLanguage === language) return;
+    room.lastSttLanguage = language;
+    if (room.sttFallback && !room.sttFallback.isActive) {
+      room.sttFallback.setLanguage(language);
+    }
+    this.deps.logger.info('Detected source language', { code: room.code, language });
+  }
+
   /** Pushes a server-STT utterance result, suppressing immediate identical repeats. */
   private pushServerTranscript(room: Room, text: string, language?: string): void {
     const cleaned = text.trim();
@@ -547,13 +565,15 @@ export class RoomManager {
       });
     }
 
+    const requestedLanguage =
+      room.lastSttLanguage ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
     let text = '';
     let language: string | undefined;
     if (provider.transcribeAudio) {
       // One complete utterance segment -> one STT request (no double
       // endpointing, no dropped sentences, lower latency).
       const segment = await provider.transcribeAudio(pcm, {
-        language: room.settings.sourceLang,
+        language: requestedLanguage ?? 'auto',
         sampleRate: AUDIO_IN_SAMPLE_RATE,
       });
       text = segment?.text?.trim() ?? '';
@@ -566,7 +586,7 @@ export class RoomManager {
       let detected: string | undefined;
       const failure: { error?: Error } = {};
       const stream = await provider.openStream({
-        language: room.settings.sourceLang,
+        language: requestedLanguage ?? 'auto',
         sampleRate: AUDIO_IN_SAMPLE_RATE,
         onFinal: (segment) => {
           const part = segment.text.trim();
@@ -586,6 +606,10 @@ export class RoomManager {
         inferLanguageFromScript(text) ??
         (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
     }
+    this.rememberSttLanguage(
+      room,
+      language ?? inferLanguageFromScript(text) ?? undefined,
+    );
     this.deps.logger.info('Host chunk transcribed', {
       code,
       provider: provider.name,
@@ -607,6 +631,7 @@ export class RoomManager {
     const room = this.rooms.get(code);
     if (!room || room.host !== ws) return false;
     room.settings = { ...settings };
+    room.lastSttLanguage = settings.sourceLang === 'auto' ? null : settings.sourceLang;
     room.sttFallback?.setLanguage(settings.sourceLang);
     this.broadcast(room, { type: 'settings', settings: { ...settings } });
     if (room.pipeline) {
