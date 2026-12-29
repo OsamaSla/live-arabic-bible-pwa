@@ -355,6 +355,22 @@ export function IconFullscreenExit(p: IconProps) {
   );
 }
 
+export function IconSliders(p: IconProps) {
+  return (
+    <Icon {...p}>
+      <path d="M4 6h9" />
+      <path d="M17 6h3" />
+      <circle cx="15" cy="6" r="2" />
+      <path d="M4 12h3" />
+      <path d="M11 12h9" />
+      <circle cx="9" cy="12" r="2" />
+      <path d="M4 18h10" />
+      <path d="M18 18h2" />
+      <circle cx="16" cy="18" r="2" />
+    </Icon>
+  );
+}
+
 export function IconTextSize(p: IconProps) {
   return (
     <Icon {...p}>

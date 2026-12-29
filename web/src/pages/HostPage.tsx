@@ -87,6 +87,7 @@ import {
   IconSend,
   IconShare,
   IconShield,
+  IconSliders,
   IconStop,
   IconUsers,
   IconX,
@@ -288,7 +289,7 @@ export default function HostPage() {
   const [listeners, setListeners] = useState(0);
   const [demoMode, setDemoMode] = useState(false);
   const [sessionContext, setSessionContext] = useState<SessionContext | null>(null);
-  const [showQr, setShowQr] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [copied, setCopied] = useState<'link' | 'code' | null>(null);
   const [paused, setPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -363,6 +364,16 @@ export default function HostPage() {
     document.addEventListener('fullscreenchange', onChange);
     return () => document.removeEventListener('fullscreenchange', onChange);
   }, []);
+
+  // Close the studio details panel with Escape.
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPanelOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [panelOpen]);
 
   // Warn before accidentally closing/refreshing an active studio tab.
   useEffect(() => {
@@ -931,7 +942,7 @@ export default function HostPage() {
       setPaused(false);
       pausedRef.current = false;
       setLevel(0);
-      setShowQr(false);
+      setPanelOpen(false);
       setAppliedGlossary([]);
     },
     [updatePhase],
@@ -1381,7 +1392,7 @@ export default function HostPage() {
     setPaused(false);
     pausedRef.current = false;
     setLevel(0);
-    setShowQr(false);
+    setPanelOpen(false);
     setCopied(null);
     setNotice(null);
     setEnding(false);
@@ -2034,96 +2045,18 @@ export default function HostPage() {
           <Link to="/" className="brand brand-sm" aria-label="ترجمة مباشرة — الصفحة الرئيسية">
             <LogoMark size={34} />
           </Link>
-          <div className="studio-title">
-            <span className="studio-title-label">رمز الجلسة</span>
-            <button
-              type="button"
-              className="room-code"
-              onClick={() => void copyText(activeSession.code, 'code')}
-              aria-label={`رمز الجلسة ${activeSession.code}. اضغط للنسخ`}
-              title="انسخ رمز الجلسة"
-            >
-              <span dir="ltr">{activeSession.code}</span>
-              {copied === 'code' ? <IconCheck size={16} /> : <IconCopy size={16} />}
-            </button>
-          </div>
+          <span className="studio-top-spacer" aria-hidden="true" />
           <button
             type="button"
-            className={`btn btn-secondary btn-sm${showQr ? ' is-pressed' : ''}`}
-            onClick={() => setShowQr((v) => !v)}
-            aria-expanded={showQr}
+            className={`icon-btn studio-panel-toggle${panelOpen ? ' is-active' : ''}`}
+            onClick={() => setPanelOpen((v) => !v)}
+            aria-expanded={panelOpen}
+            aria-controls="studio-panel"
+            aria-label={panelOpen ? 'إغلاق لوحة المعلومات والإعدادات' : 'فتح لوحة المعلومات والإعدادات'}
+            title={panelOpen ? 'إغلاق اللوحة' : 'المعلومات والإعدادات'}
           >
-            <IconQr size={16} />
-            <span>دعوة المستمعين</span>
+            {panelOpen ? <IconX size={18} /> : <IconSliders size={18} />}
           </button>
-        </div>
-        <div className="studio-badges container-narrow">
-          <span className={`status-pill ${statusClass}`}>
-            <span className="status-dot" />
-            {statusLabel}
-          </span>
-          <span
-            className={`pill stt-status-pill ${sttUiTone}`}
-            role="status"
-            aria-live="polite"
-            data-state={sttUiState}
-          >
-            {translating ? (
-              <span className="spinner spinner-sm" aria-hidden="true" />
-            ) : (
-              <span className="stt-listen-dot" aria-hidden="true" />
-            )}
-            <span>{sttUiLabel}</span>
-            {wsFallbackActive && lastSttErrorCode ? (
-              <code className="stt-inline-code" dir="ltr">
-                {lastSttErrorCode}
-              </code>
-            ) : null}
-          </span>
-          <span className="pill">
-            <IconUsers size={14} />
-            المستمعون: {toArabicDigits(listeners)}
-          </span>
-          {sessionContext ? (
-            <span
-              className="pill pill-teal biblical-context-pill"
-              title={sessionContext.summary || sessionContext.topic || sessionContext.passage}
-            >
-              <IconBook size={14} />
-              <span className="biblical-context-pill-text" dir="auto">
-                {[sessionContext.topic, sessionContext.passage].filter(Boolean).join(' — ') ||
-                  'سياق الكتاب المقدس'}
-              </span>
-            </span>
-          ) : null}
-          {demoMode ? (
-            <span className="pill pill-amber" title="لم تُضبط مفاتيح مزوّدات حقيقية على الخادم">
-              وضع تجريبي
-            </span>
-          ) : null}
-          {wake.supported ? (
-            <span className={`pill${wake.active ? ' pill-teal' : ''}`}>
-              <IconShield size={14} />
-              {wake.active ? 'الشاشة تبقى مضاءة' : 'إبقاء الشاشة غير مفعّل'}
-            </span>
-          ) : null}
-          {recording ? (
-            <span className="pill pill-red" title="يُسجَّل صوت هذه الجلسة على هذا الجهاز لحفظها">
-              <span className="rec-dot" aria-hidden="true" />
-              جارٍ التسجيل
-            </span>
-          ) : null}
-          {canFullscreen ? (
-            <button
-              type="button"
-              className="pill pill-button"
-              onClick={toggleFullscreen}
-              title="ملء الشاشة لتقليل التشتيت (وضع التركيز)"
-            >
-              {fullscreen ? <IconFullscreenExit size={14} /> : <IconFullscreen size={14} />}
-              {fullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
-            </button>
-          ) : null}
         </div>
       </header>
 
@@ -2151,338 +2084,474 @@ export default function HostPage() {
           </Banner>
         ) : null}
 
-        {showQr ? (
-          <section className="card invite-card">
-            <div className="invite-head">
+        <section className="studio-feed" aria-label="الترجمة الفورية">
+          {previewText && !paused ? (
+            <p className="stt-preview" dir="auto" aria-label="معاينة سريعة للتعرّف على الكلام">
+              <span className="stt-preview-label">معاينة سريعة</span>
+              <span className="stt-preview-text">{previewText}</span>
+            </p>
+          ) : null}
+          <CaptionsFeed
+            captions={captions}
+            fontSize={fontSize}
+            showSource
+            emptyTitle="بانتظار كلام المحاضر…"
+            emptyHint={
+              paused
+                ? 'الميكروفون متوقف مؤقتًا. اضغط زر المتابعة لاستئناف الإرسال.'
+                : segmentSttActive
+                  ? 'تحدّث بصوت واضح؛ تُرسَل الجملة كاملة عندما تتوقّف لحظة (أو اضغط «ترجمة الجملة الآن» من لوحة المعلومات).'
+                  : 'تحدّث بصوت واضح قرب الهاتف، وستظهر الترجمة العربية هنا بعد لحظات.'
+            }
+          />
+        </section>
+
+        <div className="studio-dock" role="group" aria-label="أدوات المحاضر السريعة">
+          <div
+            className={`studio-mic${paused ? ' is-paused' : ''}${!online ? ' is-waiting' : ''}`}
+            role="meter"
+            aria-label="مستوى صوت الميكروفون"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(level * 100)}
+            title={meterLabel}
+          >
+            <span className="studio-mic-icon">
+              {paused ? <IconMicOff size={24} /> : <IconMic size={24} />}
+            </span>
+            <div className="mic-meter-bars" aria-hidden="true">
+              {Array.from({ length: 14 }, (_, i) => {
+                const threshold = ((i + 1) / 14) * 0.92;
+                const lit = !paused && online && level >= threshold;
+                return (
+                  <span
+                    key={i}
+                    className={`mic-bar${lit ? ' is-lit' : ''}${i >= 11 ? ' is-hot' : ''}`}
+                  />
+                );
+              })}
+            </div>
+            <span className="studio-mic-label">{meterLabel}</span>
+          </div>
+
+          <div className="studio-rail" role="group" aria-label="أزرار التحكم">
+            <button
+              type="button"
+              className="studio-rail-btn"
+              onClick={() => setPanelOpen(true)}
+              aria-label="دعوة المستمعين ورمز QR"
+              title="دعوة المستمعين"
+            >
+              <IconQr size={15} />
+            </button>
+            <button
+              type="button"
+              className={`studio-rail-btn${paused ? ' is-active' : ''}`}
+              onClick={togglePause}
+              disabled={ending}
+              aria-label={paused ? 'متابعة البث' : 'إيقاف مؤقت'}
+              title={paused ? 'متابعة البث' : 'إيقاف مؤقت'}
+            >
+              {paused ? <IconPlay size={15} /> : <IconPause size={15} />}
+            </button>
+            <button
+              type="button"
+              className="studio-rail-btn is-danger"
+              onClick={handleEndSession}
+              disabled={ending}
+              aria-label={ending ? 'جارٍ إنهاء الجلسة' : 'إنهاء الجلسة'}
+              title="إنهاء الجلسة"
+            >
+              {ending ? <span className="spinner spinner-sm" aria-hidden="true" /> : <IconStop size={15} />}
+            </button>
+          </div>
+        </div>
+      </main>
+
+      {panelOpen ? (
+        <>
+          <div
+            className="studio-panel-backdrop"
+            aria-hidden="true"
+            onClick={() => setPanelOpen(false)}
+          />
+          <aside id="studio-panel" className="studio-panel" aria-label="معلومات الجلسة والإعدادات">
+            <div className="studio-panel-head">
               <h2 className="card-title">
-                <IconQr size={18} />
-                دعوة المستمعين
+                <IconSliders size={17} />
+                معلومات الجلسة والإعدادات
               </h2>
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="إغلاق لوحة الدعوة"
-                onClick={() => setShowQr(false)}
+                onClick={() => setPanelOpen(false)}
+                aria-label="إغلاق اللوحة"
               >
                 <IconX size={18} />
               </button>
             </div>
-            <QrPanel url={activeSession.joinUrl} code={activeSession.code} />
-            <div className="invite-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => void copyText(activeSession.joinUrl, 'link')}
-              >
-                {copied === 'link' ? <IconCheck size={16} /> : <IconLink size={16} />}
-                {copied === 'link' ? 'تم نسخ الرابط' : 'انسخ الرابط'}
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void shareLink()}>
-                <IconShare size={16} />
-                مشاركة
-              </button>
-            </div>
-          </section>
-        ) : null}
 
-        <div className="studio-grid">
-          <section className="studio-feed" aria-label="الترجمة الفورية">
-            <div className="feed-toolbar">
-              <span className="feed-toolbar-title">
-                <IconCaptions size={16} />
-                الترجمة العربية المباشرة
-              </span>
-              <div className="font-controls" role="group" aria-label="حجم خط الترجمة">
-                <button type="button" className="icon-btn" onClick={() => changeFont(-2)} aria-label="تصغير خط الترجمة">
-                  أ−
-                </button>
-                <button type="button" className="icon-btn" onClick={() => changeFont(2)} aria-label="تكبير خط الترجمة">
-                  أ+
-                </button>
-              </div>
-            </div>
-            {previewText && !paused ? (
-              <p className="stt-preview" dir="auto" aria-label="معاينة سريعة للتعرّف على الكلام">
-                <span className="stt-preview-label">معاينة سريعة</span>
-                <span className="stt-preview-text">{previewText}</span>
-              </p>
-            ) : null}
-            <CaptionsFeed
-              captions={captions}
-              fontSize={fontSize}
-              showSource
-              emptyTitle="بانتظار كلام المحاضر…"
-              emptyHint={
-                paused
-                  ? 'الميكروفون متوقف مؤقتًا. اضغط «متابعة البث» لاستئناف الإرسال.'
-                  : segmentSttActive
-                    ? 'تحدّث بصوت واضح؛ تُرسَل الجملة كاملة عندما تتوقّف لحظة (أو اضغط «ترجمة الجملة الآن»).'
-                    : 'تحدّث بصوت واضح قرب الهاتف، وستظهر الترجمة العربية هنا بعد لحظات.'
-              }
-            />
-          </section>
-
-          <section className="studio-controls" aria-label="أدوات التحكم">
-            <div className="controls-row">
-              <button
-                type="button"
-                className={`btn btn-lg btn-grow ${paused ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={togglePause}
-                disabled={ending}
-              >
-                {paused ? <IconPlay size={18} /> : <IconPause size={18} />}
-                {paused ? 'متابعة البث' : 'إيقاف مؤقت'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger btn-lg btn-grow"
-                onClick={handleEndSession}
-                disabled={ending}
-              >
-                {ending ? (
-                  <>
-                    <span className="spinner" aria-hidden="true" />
-                    جارٍ الإنهاء…
-                  </>
-                ) : (
-                  <>
-                    <IconStop size={18} />
-                    إنهاء الجلسة
-                  </>
-                )}
-              </button>
-            </div>
-
-            {segmentSttActive ? (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-block"
-                  onClick={handleFlushSegment}
-                  disabled={paused || !online || ending || !speaking}
-                  title={
-                    speaking
-                      ? 'أرسل الجملة الحالية فورًا'
-                      : 'ابدأ الكلام أولًا؛ تُرسَل الجملة تلقائيًا عند السكوت'
-                  }
-                >
-                  <IconSend size={16} />
-                  ترجمة الجملة الآن
-                </button>
-                <p className="field-hint">
-                  يسجّل النظام جملتك حتى تتوقّف عن الكلام لنحو ثانية ونصف (بحد أقصى ١٥ ثانية) ثم يرسل
-                  الجملة كاملة للتعرّف على الكلام والترجمة والبث، لتحسين الدقة وتقليل استهلاك الخدمة.
-                  اضغط «ترجمة الجملة الآن» لإرسال ما سجّلته فورًا.
-                </p>
-              </>
-            ) : null}
-
-            <div
-              className={`mic-meter${paused ? ' is-paused' : ''}`}
-              role="meter"
-              aria-label="مستوى صوت الميكروفون"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(level * 100)}
-            >
-              <span className="mic-meter-icon">{paused ? <IconMicOff size={18} /> : <IconMic size={18} />}</span>
-              <div className="mic-meter-bars" aria-hidden="true">
-                {Array.from({ length: 14 }, (_, i) => {
-                  const threshold = ((i + 1) / 14) * 0.92;
-                  const lit = !paused && online && level >= threshold;
-                  return <span key={i} className={`mic-bar${lit ? ' is-lit' : ''}${i >= 11 ? ' is-hot' : ''}`} />;
-                })}
-              </div>
-              <span className="mic-meter-label">{meterLabel}</span>
-            </div>
-
-            <div className="controls-settings">
-              <SourceLangSelect
-                value={settings.sourceLang}
-                onChange={(value) => applySettings({ ...settings, sourceLang: value })}
-                disabled={!online || ending}
-              />
-              {settings.sourceLang === 'ar' ? (
-                <DialectSelect
-                  id="speaker-dialect"
-                  label="لهجة المتحدث (للتعرّف على الكلام)"
-                  value={settings.speakerDialect ?? speakerDialect}
-                  onChange={applySpeakerDialect}
-                  disabled={!online || ending}
-                />
-              ) : null}
-            </div>
-            <p className="field-hint field-hint-icon">
-              <IconBook size={15} />
-              <span>
-                التغييرات تُطبَّق فورًا على الجمل التالية دون قطع الجلسة. اقتباسات الكتاب المقدس تتبع ترجمة فان
-                دايك عند الترجمة إلى العربية، ولكل مستمع اختيار لغة الترجمة واللهجة العربية من صفحته.
-                {settings.sourceLang === 'ar'
-                  ? ' وعند تحدّث المحاضر بلهجة عربية مختلفة عن لهجة المستمع يُعاد صياغة النص وفق لهجة المستمع.'
-                  : ''}
-              </span>
-            </p>
-
-            <section className="biblical-context" aria-label="السياق الكتابي للجلسة">
-              <div className="biblical-context-head">
-                <span className="field-label">
-                  <IconBook size={15} />
-                  السياق الكتابي
-                </span>
-                {sessionContext ? (
+            <div className="studio-panel-body">
+              <section className="studio-panel-section" aria-label="حالة الجلسة">
+                <span className="field-label">رمز الجلسة</span>
+                <div className="studio-panel-code-row">
                   <button
                     type="button"
-                    className="pill pill-button biblical-context-reset"
-                    onClick={handleResetSessionContext}
-                    disabled={!online || ending}
-                    title="مسح السياق الحالي وإعادة اكتشافه من الجمل القادمة"
+                    className="room-code room-code-sm"
+                    onClick={() => void copyText(activeSession.code, 'code')}
+                    aria-label={`رمز الجلسة ${activeSession.code}. اضغط للنسخ`}
+                    title="انسخ رمز الجلسة"
                   >
-                    إعادة ضبط
+                    <span dir="ltr">{activeSession.code}</span>
+                    {copied === 'code' ? <IconCheck size={16} /> : <IconCopy size={16} />}
                   </button>
-                ) : null}
-              </div>
-              {sessionContext ? (
-                <details className="biblical-context-details">
-                  <summary>
-                    <span className="biblical-context-topic" dir="auto">
-                      {sessionContext.topic || 'سياق الكتاب المقدس'}
-                    </span>
-                    {sessionContext.passage ? (
-                      <span className="biblical-context-passage" dir="auto">
-                        {sessionContext.passage}
-                      </span>
-                    ) : null}
-                  </summary>
-                  {sessionContext.keyTerms.length > 0 ? (
-                    <div className="biblical-context-terms">
-                      {sessionContext.keyTerms.map((term, index) => (
-                        <span key={`${term}-${index}`} className="chip chip-ghost" dir="auto">
-                          {term}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  {sessionContext.summary ? (
-                    <p className="field-hint biblical-context-summary" dir="auto">
-                      {sessionContext.summary}
-                    </p>
-                  ) : null}
-                  <p className="field-hint">
-                    يُستخدم الموضوع والفقرة والمفردات لتوجيه الترجمة تلقائيًا، ولا يظهر للمستمعين.
-                  </p>
-                </details>
-              ) : (
-                <p className="field-hint">
-                  يُكتشف الموضوع والفقرة والمفردات تلقائيًا من أول جُمل المحاضر ويُحدَّث دوريًا.
-                </p>
-              )}
-            </section>
-
-            <div className="studio-glossary">
-              <div className="studio-glossary-head">
-                <span className="field-label">
-                  <IconBook size={15} />
-                  قاموس المصطلحات والأسماء
-                </span>
-                <span className={`pill${glossaryDirty ? ' pill-amber' : ' pill-teal'}`}>
-                  {glossaryDirty ? 'غير مطبَّق' : 'مطبَّق'}
-                </span>
-              </div>
-              <GlossaryEditor
-                entries={glossary}
-                onChange={updateGlossaryDraft}
-                disabled={ending}
-                compact
-              />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm btn-block"
-                onClick={applyGlossary}
-                disabled={!online || ending || !glossaryDirty}
-              >
-                {glossaryDirty ? 'تطبيق القاموس على الترجمة' : 'القاموس مطبَّق على الترجمة'}
-              </button>
-              <p className="field-hint">
-                تُستخدم المصطلحات في الجمل التالية دون قطع الجلسة، وتبقى اقتباسات الكتاب المقدس وفق ترجمة فان
-                دايك.
-              </p>
-            </div>
-
-            <details
-              className="focus-card stt-diag"
-              open={sttDiagOpen}
-              onToggle={(e) => setSttDiagOpen(e.currentTarget.open)}
-            >
-              <summary>
-                <IconMic size={15} />
-                <span>تشخيص التعرّف على الكلام</span>
-              </summary>
-              <p className="field-hint">
-                آخر أحداث التعرّف على الكلام ورموز أخطاء المتصفح والخادم كما وصلت للتطبيق (دون تسجيل أي
-                نصوص أو صوت).
-              </p>
-              {sttDiagnostics.length === 0 ? (
-                <p className="field-hint">لا توجد أحداث بعد.</p>
-              ) : (
-                <ol className="stt-diag-list">
-                  {sttDiagnostics.map((entry) => (
-                    <li key={entry.id} className="stt-diag-item">
-                      <span className="stt-diag-time" dir="ltr">
-                        {formatDiagTime(entry.at)}
-                      </span>
-                      <span className="stt-diag-source">{STT_DIAG_SOURCE_LABELS[entry.source]}</span>
-                      <code className="stt-diag-type" dir="ltr">
-                        {entry.type}
+                </div>
+                <div className="studio-badges">
+                  <span className={`status-pill ${statusClass}`}>
+                    <span className="status-dot" />
+                    {statusLabel}
+                  </span>
+                  <span
+                    className={`pill stt-status-pill ${sttUiTone}`}
+                    role="status"
+                    aria-live="polite"
+                    data-state={sttUiState}
+                  >
+                    {translating ? (
+                      <span className="spinner spinner-sm" aria-hidden="true" />
+                    ) : (
+                      <span className="stt-listen-dot" aria-hidden="true" />
+                    )}
+                    <span>{sttUiLabel}</span>
+                    {wsFallbackActive && lastSttErrorCode ? (
+                      <code className="stt-inline-code" dir="ltr">
+                        {lastSttErrorCode}
                       </code>
-                      {entry.code ? (
-                        <code className="stt-diag-code" dir="ltr">
-                          {entry.code}
-                        </code>
-                      ) : null}
-                      {entry.detail ? (
-                        <span className="stt-diag-detail" dir="ltr">
-                          {entry.detail}
+                    ) : null}
+                  </span>
+                  <span className="pill">
+                    <IconUsers size={14} />
+                    المستمعون: {toArabicDigits(listeners)}
+                  </span>
+                  {sessionContext ? (
+                    <span
+                      className="pill pill-teal biblical-context-pill"
+                      title={sessionContext.summary || sessionContext.topic || sessionContext.passage}
+                    >
+                      <IconBook size={14} />
+                      <span className="biblical-context-pill-text" dir="auto">
+                        {[sessionContext.topic, sessionContext.passage].filter(Boolean).join(' — ') ||
+                          'سياق الكتاب المقدس'}
+                      </span>
+                    </span>
+                  ) : null}
+                  {demoMode ? (
+                    <span
+                      className="pill pill-amber"
+                      title="لم تُضبط مفاتيح مزوّدات حقيقية على الخادم"
+                    >
+                      وضع تجريبي
+                    </span>
+                  ) : null}
+                  {wake.supported ? (
+                    <span className={`pill${wake.active ? ' pill-teal' : ''}`}>
+                      <IconShield size={14} />
+                      {wake.active ? 'الشاشة تبقى مضاءة' : 'إبقاء الشاشة غير مفعّل'}
+                    </span>
+                  ) : null}
+                  {recording ? (
+                    <span
+                      className="pill pill-red"
+                      title="يُسجَّل صوت هذه الجلسة على هذا الجهاز لحفظها"
+                    >
+                      <span className="rec-dot" aria-hidden="true" />
+                      جارٍ التسجيل
+                    </span>
+                  ) : null}
+                  {canFullscreen ? (
+                    <button
+                      type="button"
+                      className="pill pill-button"
+                      onClick={toggleFullscreen}
+                      title="ملء الشاشة لتقليل التشتيت (وضع التركيز)"
+                    >
+                      {fullscreen ? <IconFullscreenExit size={14} /> : <IconFullscreen size={14} />}
+                      {fullscreen ? 'إنهاء ملء الشاشة' : 'ملء الشاشة'}
+                    </button>
+                  ) : null}
+                </div>
+              </section>
+
+              <section className="card invite-card" aria-labelledby="invite-panel-title">
+                <h3 id="invite-panel-title" className="card-title">
+                  <IconQr size={17} />
+                  دعوة المستمعين
+                </h3>
+                <QrPanel url={activeSession.joinUrl} code={activeSession.code} />
+                <div className="invite-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void copyText(activeSession.joinUrl, 'link')}
+                  >
+                    {copied === 'link' ? <IconCheck size={16} /> : <IconLink size={16} />}
+                    {copied === 'link' ? 'تم نسخ الرابط' : 'انسخ الرابط'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void shareLink()}
+                  >
+                    <IconShare size={16} />
+                    مشاركة
+                  </button>
+                </div>
+              </section>
+
+              <section className="studio-panel-section" aria-label="حجم خط الترجمة">
+                <span className="field-label">
+                  <IconCaptions size={15} />
+                  حجم خط الترجمة
+                </span>
+                <div className="font-controls" role="group" aria-label="حجم خط الترجمة">
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => changeFont(-2)}
+                    aria-label="تصغير خط الترجمة"
+                  >
+                    أ−
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => changeFont(2)}
+                    aria-label="تكبير خط الترجمة"
+                  >
+                    أ+
+                  </button>
+                </div>
+              </section>
+
+              {segmentSttActive ? (
+                <section className="studio-panel-section" aria-label="إرسال الجملة الحالية">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-block"
+                    onClick={handleFlushSegment}
+                    disabled={paused || !online || ending || !speaking}
+                    title={
+                      speaking
+                        ? 'أرسل الجملة الحالية فورًا'
+                        : 'ابدأ الكلام أولًا؛ تُرسَل الجملة تلقائيًا عند السكوت'
+                    }
+                  >
+                    <IconSend size={16} />
+                    ترجمة الجملة الآن
+                  </button>
+                  <p className="field-hint">
+                    يسجّل النظام جملتك حتى تتوقّف عن الكلام لنحو ثانية ونصف (بحد أقصى ١٥ ثانية) ثم يرسل
+                    الجملة كاملة للتعرّف على الكلام والترجمة والبث، لتحسين الدقة وتقليل استهلاك الخدمة.
+                    اضغط «ترجمة الجملة الآن» لإرسال ما سجّلته فورًا.
+                  </p>
+                </section>
+              ) : null}
+
+              <section className="studio-panel-section" aria-label="إعدادات الترجمة">
+                <div className="controls-settings">
+                  <SourceLangSelect
+                    value={settings.sourceLang}
+                    onChange={(value) => applySettings({ ...settings, sourceLang: value })}
+                    disabled={!online || ending}
+                  />
+                  {settings.sourceLang === 'ar' ? (
+                    <DialectSelect
+                      id="speaker-dialect"
+                      label="لهجة المتحدث (للتعرّف على الكلام)"
+                      value={settings.speakerDialect ?? speakerDialect}
+                      onChange={applySpeakerDialect}
+                      disabled={!online || ending}
+                    />
+                  ) : null}
+                </div>
+                <p className="field-hint field-hint-icon">
+                  <IconBook size={15} />
+                  <span>
+                    التغييرات تُطبَّق فورًا على الجمل التالية دون قطع الجلسة. اقتباسات الكتاب المقدس تتبع
+                    ترجمة فان دايك عند الترجمة إلى العربية، ولكل مستمع اختيار لغة الترجمة واللهجة العربية
+                    من صفحته.
+                    {settings.sourceLang === 'ar'
+                      ? ' وعند تحدّث المحاضر بلهجة عربية مختلفة عن لهجة المستمع يُعاد صياغة النص وفق لهجة المستمع.'
+                      : ''}
+                  </span>
+                </p>
+              </section>
+
+              <section className="biblical-context" aria-label="السياق الكتابي للجلسة">
+                <div className="biblical-context-head">
+                  <span className="field-label">
+                    <IconBook size={15} />
+                    السياق الكتابي
+                  </span>
+                  {sessionContext ? (
+                    <button
+                      type="button"
+                      className="pill pill-button biblical-context-reset"
+                      onClick={handleResetSessionContext}
+                      disabled={!online || ending}
+                      title="مسح السياق الحالي وإعادة اكتشافه من الجمل القادمة"
+                    >
+                      إعادة ضبط
+                    </button>
+                  ) : null}
+                </div>
+                {sessionContext ? (
+                  <details className="biblical-context-details">
+                    <summary>
+                      <span className="biblical-context-topic" dir="auto">
+                        {sessionContext.topic || 'سياق الكتاب المقدس'}
+                      </span>
+                      {sessionContext.passage ? (
+                        <span className="biblical-context-passage" dir="auto">
+                          {sessionContext.passage}
                         </span>
                       ) : null}
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </details>
+                    </summary>
+                    {sessionContext.keyTerms.length > 0 ? (
+                      <div className="biblical-context-terms">
+                        {sessionContext.keyTerms.map((term, index) => (
+                          <span key={`${term}-${index}`} className="chip chip-ghost" dir="auto">
+                            {term}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {sessionContext.summary ? (
+                      <p className="field-hint biblical-context-summary" dir="auto">
+                        {sessionContext.summary}
+                      </p>
+                    ) : null}
+                    <p className="field-hint">
+                      يُستخدم الموضوع والفقرة والمفردات لتوجيه الترجمة تلقائيًا، ولا يظهر للمستمعين.
+                    </p>
+                  </details>
+                ) : (
+                  <p className="field-hint">
+                    يُكتشف الموضوع والفقرة والمفردات تلقائيًا من أول جُمل المحاضر ويُحدَّث دوريًا.
+                  </p>
+                )}
+              </section>
 
-            <details className="focus-card">
-              <summary>
-                <IconShield size={15} />
-                <span>وضع التركيز للمحاضر</span>
-              </summary>
-              <p className="field-hint">
-                التطبيق لا يستطيع منع المكالمات أو الإشعارات نيابةً عنك؛ فعّل وضع التركيز من إعدادات
-                جهازك قبل بدء الجلسة:
-              </p>
-              <ul className="focus-list">
-                <li>شغّل «عدم الإزعاج» أو «التركيز» وأوقف الإشعارات والمكالمات قدر الإمكان.</li>
-                <li>
-                  افتح التطبيق في Chrome أو Edge مباشرة، لا من داخل واتساب أو فيسبوك أو إنستغرام
-                  (متصفحاتها المدمجة توقف الميكروفون والتعرّف على الكلام).
-                </li>
-                <li>
-                  ثبّت التطبيق على الشاشة الرئيسية (Add to Home Screen) وافتحه منه؛ يعمل كتطبيق مستقل.
-                </li>
-                <li>أبقِ الشاشة مضاءة (شعار «الشاشة تبقى مضاءة» أعلاه) ووصّل الجهاز بالشاحن.</li>
-                <li>
-                  أوقف «توفير الطاقة» إن أمكن؛ فبعض الهواتف توقف الميكروفون عند إطفاء الشاشة أو تبديل
-                  التطبيقات.
-                </li>
-                <li>
-                  استخدم Wi‑Fi ثابتًا وأغلق التطبيقات الثقيلة، واستعمل زر «ملء الشاشة» أعلاه لتقليل
-                  التشتيت.
-                </li>
-                <li>أبقِ «تسجيل صوت الجلسة» مفعّلًا كنسخة احتياطية إن انقطعت الجلسة.</li>
-              </ul>
-            </details>
-          </section>
-        </div>
-      </main>
+              <div className="studio-glossary">
+                <div className="studio-glossary-head">
+                  <span className="field-label">
+                    <IconBook size={15} />
+                    قاموس المصطلحات والأسماء
+                  </span>
+                  <span className={`pill${glossaryDirty ? ' pill-amber' : ' pill-teal'}`}>
+                    {glossaryDirty ? 'غير مطبَّق' : 'مطبَّق'}
+                  </span>
+                </div>
+                <GlossaryEditor
+                  entries={glossary}
+                  onChange={updateGlossaryDraft}
+                  disabled={ending}
+                  compact
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm btn-block"
+                  onClick={applyGlossary}
+                  disabled={!online || ending || !glossaryDirty}
+                >
+                  {glossaryDirty ? 'تطبيق القاموس على الترجمة' : 'القاموس مطبَّق على الترجمة'}
+                </button>
+                <p className="field-hint">
+                  تُستخدم المصطلحات في الجمل التالية دون قطع الجلسة، وتبقى اقتباسات الكتاب المقدس وفق
+                  ترجمة فان دايك.
+                </p>
+              </div>
+
+              <details
+                className="focus-card stt-diag"
+                open={sttDiagOpen}
+                onToggle={(e) => setSttDiagOpen(e.currentTarget.open)}
+              >
+                <summary>
+                  <IconMic size={15} />
+                  <span>تشخيص التعرّف على الكلام</span>
+                </summary>
+                <p className="field-hint">
+                  آخر أحداث التعرّف على الكلام ورموز أخطاء المتصفح والخادم كما وصلت للتطبيق (دون تسجيل
+                  أي نصوص أو صوت).
+                </p>
+                {sttDiagnostics.length === 0 ? (
+                  <p className="field-hint">لا توجد أحداث بعد.</p>
+                ) : (
+                  <ol className="stt-diag-list">
+                    {sttDiagnostics.map((entry) => (
+                      <li key={entry.id} className="stt-diag-item">
+                        <span className="stt-diag-time" dir="ltr">
+                          {formatDiagTime(entry.at)}
+                        </span>
+                        <span className="stt-diag-source">{STT_DIAG_SOURCE_LABELS[entry.source]}</span>
+                        <code className="stt-diag-type" dir="ltr">
+                          {entry.type}
+                        </code>
+                        {entry.code ? (
+                          <code className="stt-diag-code" dir="ltr">
+                            {entry.code}
+                          </code>
+                        ) : null}
+                        {entry.detail ? (
+                          <span className="stt-diag-detail" dir="ltr">
+                            {entry.detail}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </details>
+
+              <details className="focus-card">
+                <summary>
+                  <IconShield size={15} />
+                  <span>وضع التركيز للمحاضر</span>
+                </summary>
+                <p className="field-hint">
+                  التطبيق لا يستطيع منع المكالمات أو الإشعارات نيابةً عنك؛ فعّل وضع التركيز من إعدادات
+                  جهازك قبل بدء الجلسة:
+                </p>
+                <ul className="focus-list">
+                  <li>شغّل «عدم الإزعاج» أو «التركيز» وأوقف الإشعارات والمكالمات قدر الإمكان.</li>
+                  <li>
+                    افتح التطبيق في Chrome أو Edge مباشرة، لا من داخل واتساب أو فيسبوك أو إنستغرام
+                    (متصفحاتها المدمجة توقف الميكروفون والتعرّف على الكلام).
+                  </li>
+                  <li>
+                    ثبّت التطبيق على الشاشة الرئيسية (Add to Home Screen) وافتحه منه؛ يعمل كتطبيق
+                    مستقل.
+                  </li>
+                  <li>
+                    أبقِ الشاشة مضاءة (شعار «الشاشة تبقى مضاءة» في معلومات الجلسة) ووصّل الجهاز
+                    بالشاحن.
+                  </li>
+                  <li>
+                    أوقف «توفير الطاقة» إن أمكن؛ فبعض الهواتف توقف الميكروفون عند إطفاء الشاشة أو تبديل
+                    التطبيقات.
+                  </li>
+                  <li>
+                    استخدم Wi‑Fi ثابتًا وأغلق التطبيقات الثقيلة، واستعمل زر «ملء الشاشة» أعلاه لتقليل
+                    التشتيت.
+                  </li>
+                  <li>أبقِ «تسجيل صوت الجلسة» مفعّلًا كنسخة احتياطية إن انقطعت الجلسة.</li>
+                </ul>
+              </details>
+            </div>
+          </aside>
+        </>
+      ) : null}
     </div>
   );
 }

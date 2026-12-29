@@ -80,6 +80,15 @@ export default function LandingPage() {
             <IconHeadphones size={16} />
             <span>{t.forListeners}</span>
           </Link>
+          <Link
+            to="/editor"
+            className="btn btn-ghost btn-sm"
+            aria-label={t.editorLink}
+            title={t.editorLink}
+          >
+            <IconShield size={16} />
+            <span>{t.editorLink}</span>
+          </Link>
         </nav>
       </header>
 

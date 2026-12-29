@@ -663,6 +663,7 @@ export interface LandingStrings {
   navAria: string;
   forHosts: string;
   forListeners: string;
+  editorLink: string;
   heroEyebrow: string;
   heroTitle: string;
   heroTitleAccent: string;
@@ -715,6 +716,7 @@ const LANDING_AR: LandingStrings = {
   navAria: 'التنقل الرئيسي',
   forHosts: 'للمحاضر',
   forListeners: 'للمستمع',
+  editorLink: 'لوحة المحرر',
   heroEyebrow: 'ترجمة فورية · نص وصوت',
   heroTitle: 'اسمع التعليم بلغتك',
   heroTitleAccent: ' وتابع الترجمة لحظة بلحظة',
@@ -775,6 +777,7 @@ const LANDING_EN: LandingStrings = {
   navAria: 'Main navigation',
   forHosts: 'For speakers',
   forListeners: 'For listeners',
+  editorLink: 'Editor panel',
   heroEyebrow: 'Live translation · text & audio',
   heroTitle: 'Hear the teaching in your language',
   heroTitleAccent: ' and follow the translation live',
@@ -835,6 +838,7 @@ const LANDING_DE: LandingStrings = {
   navAria: 'Hauptnavigation',
   forHosts: 'Für Referenten',
   forListeners: 'Für Zuhörer',
+  editorLink: 'Editor-Panel',
   heroEyebrow: 'Live-Übersetzung · Text & Ton',
   heroTitle: 'Höre die Predigt in deiner Sprache',
   heroTitleAccent: ' und folge der Übersetzung live',
@@ -895,6 +899,7 @@ const LANDING_HE: LandingStrings = {
   navAria: 'ניווט ראשי',
   forHosts: 'למרצים',
   forListeners: 'למאזינים',
+  editorLink: 'לוח העורך',
   heroEyebrow: 'תרגום חי · טקסט ושמע',
   heroTitle: 'שמעו את השיעור בשפה שלכם',
   heroTitleAccent: ' ועקבו אחרי התרגום בזמן אמת',
