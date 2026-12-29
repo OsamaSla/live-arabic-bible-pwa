@@ -59,6 +59,14 @@ const envSchema = z.object({
   /** When set, hosts must present a Firebase ID token when creating a session. */
   FIREBASE_PROJECT_ID: optionalStr,
 
+  /**
+   * Shared code required to use the app (create/read sessions, transcribe,
+   * report, and WebSocket join). Unset = open relay (local dev/tests).
+   */
+  ACCESS_CODE: optionalStr,
+  /** Max access-code verification attempts per IP per minute. */
+  ACCESS_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(30),
+
   /** Edge TTS voice name (optional, used when TTS_PROVIDER=edge). */
   EDGE_VOICE_NAME: optionalStr,
 

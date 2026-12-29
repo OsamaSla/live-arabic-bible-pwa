@@ -146,6 +146,7 @@ See [`server/.env.example`](server/.env.example) for every variable, default and
 - `FALLBACK_STT_PROVIDER=auto` strengthens relay-side transcription for mobile hosts and desktop auto-detect without changing `STT_PROVIDER=browser`: with `DEEPGRAM_API_KEY`, Deepgram `nova-3-general` (Arabic + dialects, one-shot REST + streaming, glossary/session `keyterm` boosting) takes over automatically; otherwise Gemini then OpenAI are used. `DEEPGRAM_ENDPOINTING_MS` (default 1400, matching the 1.4 s pause/utterance rule) tunes streaming finalisation.
 - `OPENAI_BASE_URL` lets the OpenAI-compatible adapters target other compatible endpoints. `OPENAI_STT_PROMPT` optionally overrides the built-in per-language Bible vocabulary prompts. `TTS_MAX_CHARS` caps per-caption TTS input (default 600).
 - `ALLOWED_ORIGINS` is a comma-separated allow-list for REST CORS and WebSocket upgrades (default `http://localhost:5173,http://127.0.0.1:5173`). `*` exists for short-lived testing only.
+- `ACCESS_CODE` (optional but recommended in production, e.g. secret `assembly-access-code`) gates the whole app: session creation/lookup, `/transcribe`, `/report`, and WebSocket joins all require the code (`X-Access-Code` header for REST, `?access=CODE` for WebSocket). Socket joins without it receive `error` `access_code_invalid` and close `4006`; `/api/config.sttFallback` and `/api/access/verify` expose/check the gate. The web app prompts for the code once (rate-limited `/api/access/verify`) and stores it on the device. Leave empty for local dev/tests.
 - Never put provider keys in `web/` or in any `VITE_*` variable: Vite inlines those into the public bundle. Only the relay talks to STT/MT/TTS providers.
 
 ### Web environment (`web/.env.local` or `web/.env.production`)
@@ -186,16 +187,17 @@ REST (JSON):
 | Method & path | Purpose |
 | --- | --- |
 | `GET /healthz` | Liveness: `{ ok, uptimeSeconds, rooms }` (public, no CORS requirement) |
-| `GET /api/config` | Public config: `demoMode`, protocol version, selected providers, audio sample rates, limits, `auth.required` |
-| `POST /api/sessions` | Create a room. Body: `{ settings: { sourceLang, dialect }, hostName?, glossary? }`. Returns `{ code, hostToken, createdAt, expiresAt, joinPath }`. Rate-limited per IP. Requires `Authorization: Bearer <Firebase ID token>` when `FIREBASE_PROJECT_ID` is set. |
-| `GET /api/sessions/:code` | Look up a room: `live` info (settings, listeners, glossary, hostName, times), `ended`, or `not_found`. |
+| `GET /api/config` | Public config: `demoMode`, protocol version, selected providers, audio sample rates, limits, `auth.required`, `accessCodeRequired` |
+| `POST /api/access/verify` | Check an access code: `{ code }` → `{ ok: true }`; rate-limited per IP. Always succeeds when `ACCESS_CODE` is unset. |
+| `POST /api/sessions` | Create a room. Body: `{ settings: { sourceLang, dialect }, hostName?, glossary? }`. Returns `{ code, hostToken, createdAt, expiresAt, joinPath }`. Rate-limited per IP. Requires `X-Access-Code` when `ACCESS_CODE` is set, and `Authorization: Bearer <Firebase ID token>` when `FIREBASE_PROJECT_ID` is set. |
+| `GET /api/sessions/:code` | Look up a room: `live` info (settings, listeners, glossary, hostName, times), `ended`, or `not_found`. Requires `X-Access-Code` when the gate is enabled. |
 
-WebSocket: `GET /ws?room=CODE&role=host&token=HOST_TOKEN` or `GET /ws?room=CODE&role=listener&mode=LISTENER_MODE`.
+WebSocket: `GET /ws?room=CODE&role=host&token=HOST_TOKEN` or `GET /ws?room=CODE&role=listener&mode=LISTENER_MODE`; add `&access=CODE` when `ACCESS_CODE` is set.
 
 - Host → server JSON: `update-settings`, `update-glossary`, `end-session`; binary = PCM16 LE 16 kHz mono.
 - Listener → server JSON: `set-mode`, `leave`; listener mode changes are acknowledged with `mode-ack`.
 - Server → all JSON: `hello`, `room-state`, `caption`, `status`, `settings`, `glossary`, `listener-count`, `mode-ack`, `room-ended`, `error`; binary = PCM16 LE 24 kHz mono (listeners only).
-- Close codes: `4001` replaced by a newer connection, `4002` bad request, `4003` room full, `4004` room not found, `4005` host auth failed, `4008` rate limited, `4010` room ended.
+- Close codes: `4001` replaced by a newer connection, `4002` bad request, `4003` room full, `4004` room not found, `4005` host auth failed, `4006` access code required/invalid, `4008` rate limited, `4010` room ended.
 
 Limits and lifecycle defaults: `MAX_ROOMS=200`, `MAX_LISTENERS_PER_ROOM=500`, `ROOM_TTL_MINUTES=180` (5–720), `HOST_GRACE_SECONDS=45` (host reconnect grace; the room then ends with `host-timeout`), `PIPELINE_MAX_BACKLOG=3`, `MAX_WS_PAYLOAD_BYTES=65536`, `MAX_JSON_BYTES=16384`, `SESSION_RATE_LIMIT_PER_MINUTE=12`, `PROVIDER_TIMEOUT_MS=20000`.
 

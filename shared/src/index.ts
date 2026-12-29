@@ -23,6 +23,7 @@ export const WS_CLOSE = {
   ROOM_FULL: 4003,
   ROOM_NOT_FOUND: 4004,
   HOST_AUTH_FAILED: 4005,
+  ACCESS_DENIED: 4006,
   RATE_LIMITED: 4008,
   ROOM_ENDED: 4010,
 } as const;
@@ -243,6 +244,8 @@ export interface PublicConfig {
   audio: { inSampleRate: number; outSampleRate: number };
   limits: { maxListenersPerRoom: number; roomTtlMinutes: number };
   auth: { required: boolean };
+  /** True when the relay requires a shared access code on API/socket entry points. */
+  accessCodeRequired?: boolean;
   /** Session saving features available on this relay. */
   reporting: { email: boolean };
   /**

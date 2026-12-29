@@ -13,6 +13,7 @@ import {
   type TargetLang,
 } from '@assembly/shared';
 import { bufferToInt16 } from '../audio/pcm';
+import { accessCodeMatches } from '../auth/accessCode';
 import { isOriginAllowed } from '../http/cors';
 import type { Logger } from '../logger';
 import { toError } from '../providers/http';
@@ -30,6 +31,8 @@ export interface WsRelayOptions {
   rooms: RoomManager;
   allowedOrigins: string[];
   maxPayloadBytes: number;
+  /** Shared app access code; when set, `?access=CODE` (or X-Access-Code header) is required. */
+  accessCode?: string;
   logger: Logger;
 }
 
@@ -93,7 +96,7 @@ function writeHttpError(socket: Duplex, status: number, message: string): void {
  *            -> JSON: {type:'set-mode', mode} | {type:'leave'}
  */
 export function attachWebSocket(opts: WsRelayOptions): WsRelay {
-  const { server, rooms, allowedOrigins, maxPayloadBytes, logger } = opts;
+  const { server, rooms, allowedOrigins, maxPayloadBytes, accessCode, logger } = opts;
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: maxPayloadBytes,
@@ -129,6 +132,15 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
     ws.on('error', (err) => logger.debug('WebSocket error', { message: toError(err).message }));
 
     const url = new URL(req.url ?? '/ws', 'http://localhost');
+    const rawAccessHeader = req.headers['x-access-code'];
+    const providedAccess =
+      url.searchParams.get('access') ?? (Array.isArray(rawAccessHeader) ? rawAccessHeader[0] : rawAccessHeader);
+    if (!accessCodeMatches(accessCode, providedAccess)) {
+      logger.warn('WebSocket rejected: access code missing or invalid');
+      reject(ws, WS_CLOSE.ACCESS_DENIED, 'access_code_invalid', 'A valid access code is required.');
+      return;
+    }
+
     const connId = randomUUID();
     sendJson(ws, { type: 'hello', protocolVersion: PROTOCOL_VERSION, connectionId: connId });
 

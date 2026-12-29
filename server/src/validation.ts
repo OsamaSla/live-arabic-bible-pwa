@@ -95,6 +95,12 @@ export const sessionReportSchema = z
   })
   .strict();
 
+export const accessCodePayloadSchema = z
+  .object({
+    code: z.string().trim().min(1).max(128),
+  })
+  .strict();
+
 export const transcribeChunkSchema = z
   .object({
     audio: z

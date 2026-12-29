@@ -15,6 +15,7 @@ import {
   type TranscribeChunkResponse,
 } from '@assembly/shared';
 import { pcm16ToBase64 } from './chunkStt';
+import { clearAccessCode, getAccessCode, notifyAccessRequired } from './access';
 import { apiBase, env } from '../env';
 
 export class ApiError extends Error {
@@ -37,6 +38,8 @@ export function httpBase(): string {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (init.body) headers['Content-Type'] = 'application/json';
+  const accessCode = getAccessCode();
+  if (accessCode) headers['X-Access-Code'] = accessCode;
   if (init.headers) Object.assign(headers, init.headers as Record<string, string>);
 
   let res: Response;
@@ -56,9 +59,23 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const err = (body as { error?: { code?: string; message?: string } } | null)?.error;
-    throw new ApiError(res.status, err?.code ?? `http_${res.status}`, err?.message ?? `HTTP ${res.status}`);
+    const code = err?.code ?? `http_${res.status}`;
+    if (res.status === 401 && (code === 'access_code_invalid' || code === 'access_code_required')) {
+      clearAccessCode();
+      notifyAccessRequired();
+    }
+    throw new ApiError(res.status, code, err?.message ?? `HTTP ${res.status}`);
   }
   return body as T;
+}
+
+/** Checks a candidate access code against the relay (rate-limited server-side). */
+export function verifyAccessCode(code: string): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>('/api/access/verify', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+    headers: { 'X-Access-Code': code },
+  });
 }
 
 export function fetchPublicConfig(signal?: AbortSignal): Promise<PublicConfig> {
@@ -120,6 +137,8 @@ export interface WsTarget {
   mode?: ListenerMode;
   lang?: TargetLang;
   dialect?: TargetDialect;
+  /** Overrides the stored access code (useful for tests). */
+  access?: string;
 }
 
 /** Builds the relay WebSocket URL for a host or listener. */
@@ -132,5 +151,7 @@ export function relayWsUrl(target: WsTarget): string {
   if (target.mode) url.searchParams.set('mode', target.mode);
   if (target.lang) url.searchParams.set('lang', target.lang);
   if (target.dialect) url.searchParams.set('dialect', target.dialect);
+  const access = target.access ?? getAccessCode();
+  if (access) url.searchParams.set('access', access);
   return url.toString();
 }

@@ -1491,3 +1491,138 @@ describe('Session report email', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// App access code gate
+// ---------------------------------------------------------------------------
+
+describe('App access code gate', () => {
+  const ACCESS = 'OPEN-SESAME';
+
+  async function lockedRelay() {
+    return startRelay({ ACCESS_CODE: ACCESS });
+  }
+
+  it('advertises the gate and verifies codes case-insensitively', async () => {
+    const { base } = await lockedRelay();
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config.accessCodeRequired).toBe(true);
+
+    const wrong = await postJson(`${base}/api/access/verify`, { code: 'nope' });
+    expect(wrong.status).toBe(401);
+    expect((wrong.body as any).error.code).toBe('access_code_invalid');
+
+    const ok = await postJson<{ ok: boolean }>(`${base}/api/access/verify`, { code: '  open-sesame ' });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toEqual({ ok: true });
+
+    const invalid = await postJson(`${base}/api/access/verify`, { code: '' });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('requires the code for session creation, lookup, transcription and reports', async () => {
+    const { base } = await lockedRelay();
+
+    const missing = await postJson(`${base}/api/sessions`, {
+      settings: { sourceLang: 'en', dialect: 'msa' },
+    });
+    expect(missing.status).toBe(401);
+    expect((missing.body as any).error.code).toBe('access_code_required');
+
+    const wrong = await postJson(
+      `${base}/api/sessions`,
+      { settings: { sourceLang: 'en', dialect: 'msa' } },
+      { 'X-Access-Code': 'WRONG' },
+    );
+    expect(wrong.status).toBe(401);
+    expect((wrong.body as any).error.code).toBe('access_code_invalid');
+
+    const created = await postJson<CreateSessionResponse>(
+      `${base}/api/sessions`,
+      { settings: { sourceLang: 'en', dialect: 'msa' } },
+      { 'X-Access-Code': ACCESS.toLowerCase() },
+    );
+    expect(created.status).toBe(201);
+    const code = created.body.code;
+    const token = created.body.hostToken;
+
+    expect((await fetch(`${base}/api/sessions/${code}`)).status).toBe(401);
+    const info = await fetch(`${base}/api/sessions/${code}`, { headers: { 'X-Access-Code': ACCESS } });
+    expect(info.status).toBe(200);
+
+    const chunk = { audio: { encoding: 'pcm_s16le', sampleRate: 16000, base64: 'AAAA' } };
+    const noAccess = await postJson(`${base}/api/sessions/${code}/transcribe`, chunk, {
+      'x-host-token': token,
+    });
+    expect(noAccess.status).toBe(401);
+    expect((noAccess.body as any).error.code).toBe('access_code_required');
+    // With the code, the gate passes and the request reaches provider checks.
+    const withAccess = await postJson(`${base}/api/sessions/${code}/transcribe`, chunk, {
+      'x-host-token': token,
+      'X-Access-Code': ACCESS,
+    });
+    expect(withAccess.status).toBe(503);
+
+    const reportBody = {
+      settings: { sourceLang: 'en', dialect: 'msa' },
+      startedAt: 1,
+      endedAt: 2,
+      captions: [],
+    };
+    const reportNoAccess = await postJson(`${base}/api/sessions/${code}/report`, reportBody, {
+      'x-host-token': token,
+    });
+    expect(reportNoAccess.status).toBe(401);
+    const reportWithAccess = await postJson(`${base}/api/sessions/${code}/report`, reportBody, {
+      'x-host-token': token,
+      'X-Access-Code': ACCESS,
+    });
+    expect(reportWithAccess.status).toBe(503);
+  });
+
+  it('rejects WebSocket host and listener joins without the code', async () => {
+    const { base, wsBase } = await lockedRelay();
+    const created = await postJson<CreateSessionResponse>(
+      `${base}/api/sessions`,
+      { settings: { sourceLang: 'en', dialect: 'msa' } },
+      { 'X-Access-Code': ACCESS },
+    );
+    expect(created.status).toBe(201);
+    const room = created.body.code;
+
+    const listenerDenied = connect(`${wsBase}/ws?room=${room}&role=listener&mode=captions_only`);
+    const deniedErr = await listenerDenied.waitFor((m) => m.type === 'error');
+    expect(deniedErr.code).toBe('access_code_invalid');
+    expect(await listenerDenied.waitClose()).toMatchObject({ code: 4006 });
+
+    const hostDenied = connect(
+      `${wsBase}/ws?room=${room}&role=host&token=${created.body.hostToken}&access=WRONG`,
+    );
+    const hostErr = await hostDenied.waitFor((m) => m.type === 'error');
+    expect(hostErr.code).toBe('access_code_invalid');
+    expect(await hostDenied.waitClose()).toMatchObject({ code: 4006 });
+
+    const host = connect(
+      `${wsBase}/ws?room=${room}&role=host&token=${created.body.hostToken}&access=open-sesame`,
+    );
+    await host.opened;
+    expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
+
+    const listener = connect(
+      `${wsBase}/ws?room=${room}&role=listener&mode=captions_only&access=${ACCESS}`,
+    );
+    await listener.opened;
+    expect(await listener.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('keeps the relay open when ACCESS_CODE is unset', async () => {
+    const { base } = await startRelay();
+    const config = (await (await fetch(`${base}/api/config`)).json()) as PublicConfig;
+    expect(config.accessCodeRequired).toBe(false);
+    const verify = await postJson<{ ok: boolean }>(`${base}/api/access/verify`, { code: 'anything' });
+    expect(verify.status).toBe(200);
+  });
+});

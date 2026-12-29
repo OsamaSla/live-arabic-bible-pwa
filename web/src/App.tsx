@@ -1,6 +1,7 @@
 import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from 'react';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import LandingPage from './pages/LandingPage';
+import { AccessGate } from './components/AccessGate';
 
 // Route-level code splitting keeps the landing page light; the host and join
 // flows load their chunks (and Firebase, lazily) only when opened.
@@ -65,14 +66,16 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <BrowserRouter basename={basename}>
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/host" element={<HostPage />} />
-            <Route path="/join" element={<JoinPage />} />
-            <Route path="*" element={<NotFoundPage />} />
-          </Routes>
-        </Suspense>
+        <AccessGate>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/host" element={<HostPage />} />
+              <Route path="/join" element={<JoinPage />} />
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+          </Suspense>
+        </AccessGate>
       </BrowserRouter>
     </AppErrorBoundary>
   );

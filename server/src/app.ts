@@ -17,6 +17,7 @@ import { ProviderHttpError, toError } from './providers/http';
 import { RoomCapacityError, RoomManager } from './rooms/RoomManager';
 import { attachWebSocket, type WsRelay } from './transport/wsRelay';
 import {
+  accessCodePayloadSchema,
   createSessionSchema,
   firstIssue,
   sessionReportSchema,
@@ -25,6 +26,7 @@ import {
 import { applyCors, isOriginAllowed } from './http/cors';
 import { clientIp, HttpError, readJsonBody } from './http/body';
 import { FixedWindowRateLimiter } from './http/rateLimit';
+import { accessCodeMatches } from './auth/accessCode';
 import { createFirebaseVerifier, type FirebaseVerifier } from './auth/firebase';
 import {
   EmailSendError,
@@ -86,6 +88,8 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
   const createLimiter = new FixedWindowRateLimiter(config.SESSION_RATE_LIMIT_PER_MINUTE);
   const reportLimiter = new FixedWindowRateLimiter(config.REPORT_RATE_LIMIT_PER_MINUTE);
   const transcribeLimiter = new FixedWindowRateLimiter(120);
+  const accessLimiter = new FixedWindowRateLimiter(config.ACCESS_RATE_LIMIT_PER_MINUTE);
+  const accessGate = Boolean(config.ACCESS_CODE);
   const reportingEnabled = Boolean(config.RESEND_API_KEY && config.REPORT_TO_EMAIL);
   const startedAt = Date.now();
 
@@ -99,8 +103,22 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
       roomTtlMinutes: config.ROOM_TTL_MINUTES,
     },
     auth: { required: verifier !== null },
+    accessCodeRequired: accessGate,
     reporting: { email: reportingEnabled },
     sttFallback: providers.stt.name === 'browser' && providers.fallbackStt !== null,
+  };
+
+  /** Enforces the shared app access code when ACCESS_CODE is configured. */
+  const requireAccessCode = (req: IncomingMessage): void => {
+    if (!accessGate) return;
+    const raw = req.headers['x-access-code'];
+    const provided = Array.isArray(raw) ? raw[0] : raw;
+    if (!provided || !provided.trim()) {
+      throw new HttpError(401, 'access_code_required', 'An access code is required to use this app.');
+    }
+    if (!accessCodeMatches(config.ACCESS_CODE, provided)) {
+      throw new HttpError(401, 'access_code_invalid', 'The access code is invalid.');
+    }
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -134,10 +152,31 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/access/verify') {
+      if (!accessGate) {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (!accessLimiter.consume(clientIp(req))) {
+        throw new HttpError(429, 'rate_limited', 'Too many attempts. Try again in a minute.');
+      }
+      const rawBody = await readJsonBody(req, 2048);
+      const parsed = accessCodePayloadSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new HttpError(400, 'invalid_request', `Invalid access code payload (${firstIssue(parsed.error)}).`);
+      }
+      if (!accessCodeMatches(config.ACCESS_CODE, parsed.data.code)) {
+        throw new HttpError(401, 'access_code_invalid', 'The access code is invalid.');
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/sessions') {
       if (!createLimiter.consume(clientIp(req))) {
         throw new HttpError(429, 'rate_limited', 'Too many session requests. Try again in a minute.');
       }
+      requireAccessCode(req);
 
       if (verifier) {
         const auth = req.headers.authorization ?? '';
@@ -190,6 +229,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
 
     const sessionMatch = /^\/api\/sessions\/([A-Za-z0-9]{1,12})$/.exec(pathname);
     if (method === 'GET' && sessionMatch) {
+      requireAccessCode(req);
       const code = normalizeRoomCode(sessionMatch[1] ?? '');
       if (!code) throw new HttpError(400, 'bad_room_code', 'Invalid room code.');
       const info = rooms.getSessionInfo(code);
@@ -202,11 +242,12 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
 
   /** Emails a finished session (transcript + optional audio recording) to REPORT_TO_EMAIL. */
   const handleReport = async (req: IncomingMessage, res: ServerResponse, rawCode: string): Promise<void> => {
-    if (!reportingEnabled) {
-      throw new HttpError(503, 'reporting_disabled', 'Saving sessions by email is not configured on this server.');
-    }
     if (!reportLimiter.consume(clientIp(req))) {
       throw new HttpError(429, 'rate_limited', 'Too many report requests. Try again in a minute.');
+    }
+    requireAccessCode(req);
+    if (!reportingEnabled) {
+      throw new HttpError(503, 'reporting_disabled', 'Saving sessions by email is not configured on this server.');
     }
     const code = normalizeRoomCode(rawCode);
     if (!code) throw new HttpError(400, 'bad_room_code', 'Invalid room code.');
@@ -294,6 +335,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     if (!transcribeLimiter.consume(clientIp(req))) {
       throw new HttpError(429, 'rate_limited', 'Too many transcription requests. Try again in a minute.');
     }
+    requireAccessCode(req);
     const code = normalizeRoomCode(rawCode);
     if (!code) throw new HttpError(400, 'bad_room_code', 'Invalid room code.');
 
@@ -384,6 +426,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     rooms,
     allowedOrigins: config.allowedOrigins,
     maxPayloadBytes: config.MAX_WS_PAYLOAD_BYTES,
+    accessCode: config.ACCESS_CODE,
     logger,
   });
 
@@ -409,6 +452,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
             demoMode: providers.demoMode,
             providers: { stt: providers.stt.name, mt: providers.mt.name, tts: providers.tts.name },
             authRequired: verifier !== null,
+            accessCodeRequired: accessGate,
           });
           if (providers.demoMode) {
             logger.warn('DEMO MODE: at least one pipeline stage uses the mock provider (no API keys needed).');

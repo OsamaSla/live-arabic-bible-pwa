@@ -5,6 +5,7 @@ import {
   type RelayConnState,
   type RelayStateInfo,
 } from '../lib/socket';
+import { clearAccessCode, notifyAccessRequired } from '../lib/access';
 
 export interface UseRelayOptions {
   enabled: boolean;
@@ -62,6 +63,10 @@ export function useRelay(opts: UseRelayOptions): UseRelayResult {
         if (disposed) return;
         setState(nextState);
         setInfo(nextInfo ?? null);
+        if (nextState === 'fatal' && nextInfo?.reason === 'access_code_invalid') {
+          clearAccessCode();
+          notifyAccessRequired();
+        }
         handlers.current.onState?.(nextState, nextInfo, s);
       },
     });

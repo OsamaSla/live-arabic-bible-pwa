@@ -24,6 +24,9 @@ export function describeError(err: unknown): string {
         return 'طلبات كثيرة خلال وقت قصير. انتظر دقيقة ثم أعد المحاولة.';
       case 'unauthorized':
         return 'تعذّر التحقق من حسابك. سجّل الدخول مجددًا ثم أعد المحاولة.';
+      case 'access_code_required':
+      case 'access_code_invalid':
+        return 'يتطلب هذا التطبيق رمز دخول صحيحًا. أدخل الرمز ثم أعد المحاولة.';
       case 'invalid_request':
         return 'بيانات الجلسة غير صحيحة. أعد اختيار اللغة واللهجة.';
       case 'origin_not_allowed':
