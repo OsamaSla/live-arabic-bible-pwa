@@ -30,11 +30,12 @@ async function metadataAccessToken(cfg: SecretManagerConfig): Promise<string> {
 }
 
 /**
- * Adds a new version to the Secret Manager secret that backs ACCESS_CODE.
- * Cloud Run mounts `:latest`, so the new code survives restarts/redeploys.
- * Returns the created secret version resource name (if reported by the API).
+ * Adds a new version to a Secret Manager secret that backs a runtime-editable
+ * code (the speaker access code or the owner/editor code). Cloud Run mounts
+ * `:latest`, so the new code survives restarts/redeploys. Returns the created
+ * secret version resource name (if reported by the API).
  */
-export async function persistAccessCodeToSecretManager(
+export async function persistCodeToSecretManager(
   cfg: SecretManagerConfig,
   code: string,
 ): Promise<string> {

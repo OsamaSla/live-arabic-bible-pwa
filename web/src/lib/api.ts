@@ -82,6 +82,7 @@ export interface EditorStatus {
   ok: true;
   accessCode: string | null;
   accessCodeRequired: boolean;
+  editorCode: string | null;
   persistence: 'secret-manager' | 'memory';
   providers: { stt: string; mt: string; tts: string };
   demoMode: boolean;
@@ -113,6 +114,24 @@ export function updateSpeakerAccessCode(
   return request<EditorAccessCodeResult>('/api/admin/access-code', {
     method: 'POST',
     body: JSON.stringify({ accessCode }),
+    headers: { 'X-Admin-Code': adminCode },
+  });
+}
+
+export interface EditorCodeResult {
+  ok: true;
+  editorCode: string;
+  persistence: 'secret-manager' | 'memory';
+}
+
+/** Owner editor: replaces its own editor (admin) code (persisted to Secret Manager in production). */
+export function updateEditorCode(
+  adminCode: string,
+  editorCode: string,
+): Promise<EditorCodeResult> {
+  return request<EditorCodeResult>('/api/admin/editor-code', {
+    method: 'POST',
+    body: JSON.stringify({ editorCode }),
     headers: { 'X-Admin-Code': adminCode },
   });
 }

@@ -20,6 +20,7 @@ import {
   accessCodePayloadSchema,
   accessCodeUpdateSchema,
   createSessionSchema,
+  editorCodeUpdateSchema,
   firstIssue,
   sessionReportSchema,
   transcribeChunkSchema,
@@ -29,7 +30,7 @@ import { clientIp, HttpError, readJsonBody } from './http/body';
 import { FixedWindowRateLimiter } from './http/rateLimit';
 import { accessCodeMatches, normalizeAccessCode } from './auth/accessCode';
 import { createFirebaseVerifier, type FirebaseVerifier } from './auth/firebase';
-import { persistAccessCodeToSecretManager } from './admin/secretManager';
+import { persistCodeToSecretManager } from './admin/secretManager';
 import {
   EmailSendError,
   maskEmail,
@@ -94,6 +95,8 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
   const adminLimiter = new FixedWindowRateLimiter(config.ADMIN_RATE_LIMIT_PER_MINUTE);
   /** Mutable so the owner editor can rotate the speaker code without a redeploy. */
   let currentAccessCode: string | undefined = config.ACCESS_CODE;
+  /** Mutable so the owner editor can rotate its own (editor) code without a redeploy. */
+  let currentAdminCode: string | undefined = config.ADMIN_CODE;
   const accessGate = Boolean(config.ACCESS_CODE);
   const reportingEnabled = Boolean(config.RESEND_API_KEY && config.REPORT_TO_EMAIL);
   const startedAt = Date.now();
@@ -134,7 +137,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
 
   /** Enforces the separate owner/editor code on /api/admin/* endpoints. */
   const requireAdmin = (req: IncomingMessage): void => {
-    if (!config.ADMIN_CODE) {
+    if (!currentAdminCode) {
       throw new HttpError(503, 'admin_disabled', 'Editor access is not configured on this server.');
     }
     const raw = req.headers['x-admin-code'];
@@ -142,7 +145,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     if (!provided || !provided.trim()) {
       throw new HttpError(401, 'admin_required', 'An editor code is required.');
     }
-    if (!accessCodeMatches(config.ADMIN_CODE, provided)) {
+    if (!accessCodeMatches(currentAdminCode, provided)) {
       throw new HttpError(401, 'admin_auth_failed', 'The editor code is invalid.');
     }
   };
@@ -187,6 +190,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
         ok: true,
         accessCode: currentAccessCode ?? null,
         accessCodeRequired: Boolean(currentAccessCode),
+        editorCode: currentAdminCode ?? null,
         persistence: config.GCP_PROJECT_ID ? 'secret-manager' : 'memory',
         providers: publicConfig.providers,
         demoMode: providers.demoMode,
@@ -212,7 +216,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
       let persisted = false;
       if (config.GCP_PROJECT_ID) {
         try {
-          await persistAccessCodeToSecretManager(
+          await persistCodeToSecretManager(
             {
               projectId: config.GCP_PROJECT_ID,
               secretName: config.ACCESS_CODE_SECRET_NAME,
@@ -238,6 +242,50 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
         ok: true,
         accessCode: nextCode,
         accessCodeRequired: true,
+        persistence: persisted ? 'secret-manager' : 'memory',
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/editor-code') {
+      if (!adminLimiter.consume(clientIp(req))) {
+        throw new HttpError(429, 'rate_limited', 'Too many attempts. Try again in a minute.');
+      }
+      requireAdmin(req);
+      const rawBody = await readJsonBody(req, 2048);
+      const parsed = editorCodeUpdateSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new HttpError(400, 'invalid_request', `Invalid editor code (${firstIssue(parsed.error)}).`);
+      }
+      const nextCode = normalizeAccessCode(parsed.data.editorCode);
+      let persisted = false;
+      if (config.GCP_PROJECT_ID) {
+        try {
+          await persistCodeToSecretManager(
+            {
+              projectId: config.GCP_PROJECT_ID,
+              secretName: config.ADMIN_CODE_SECRET_NAME,
+              timeoutMs: config.PROVIDER_TIMEOUT_MS,
+            },
+            nextCode,
+          );
+          persisted = true;
+        } catch (err) {
+          logger.warn('Editor code secret update failed', {
+            message: toError(err).message.slice(0, 200),
+          });
+          throw new HttpError(
+            502,
+            'secret_update_failed',
+            'Could not save the new editor code. Try again later.',
+          );
+        }
+      }
+      currentAdminCode = nextCode;
+      logger.info('Editor updated editor code', { persisted });
+      sendJson(res, 200, {
+        ok: true,
+        editorCode: nextCode,
         persistence: persisted ? 'secret-manager' : 'memory',
       });
       return;
@@ -544,7 +592,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
             providers: { stt: providers.stt.name, mt: providers.mt.name, tts: providers.tts.name },
             authRequired: verifier !== null,
             accessCodeRequired: accessGate,
-            editorEnabled: Boolean(config.ADMIN_CODE),
+            editorEnabled: Boolean(currentAdminCode),
           });
           if (providers.demoMode) {
             logger.warn('DEMO MODE: at least one pipeline stage uses the mock provider (no API keys needed).');

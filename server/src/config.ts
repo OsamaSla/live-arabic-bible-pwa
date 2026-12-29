@@ -68,12 +68,13 @@ const envSchema = z.object({
   /** Max access-code verification attempts per IP per minute. */
   ACCESS_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(30),
 
-  /** Owner/editor code for /api/admin/* (editing the speaker code). Unset disables the editor API. */
+  /** Owner/editor code for /api/admin/* (editing the speaker code and this editor code). Unset disables the editor API. */
   ADMIN_CODE: optionalStr,
   ADMIN_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(20),
-  /** GCP project + secret name used to persist runtime-edited access codes; unset = memory only. */
+  /** GCP project + secret names used to persist runtime-edited codes; unset GCP_PROJECT_ID = memory only. */
   GCP_PROJECT_ID: optionalStr,
   ACCESS_CODE_SECRET_NAME: z.preprocess(emptyToUndefined, z.string().min(1).max(255).default('assembly-access-code')),
+  ADMIN_CODE_SECRET_NAME: z.preprocess(emptyToUndefined, z.string().min(1).max(255).default('assembly-admin-code')),
 
   /** Edge TTS voice name (optional, used when TTS_PROVIDER=edge). */
   EDGE_VOICE_NAME: optionalStr,

@@ -1655,6 +1655,7 @@ describe('Owner editor API', () => {
       ok: true,
       accessCode: SPEAKER,
       accessCodeRequired: true,
+      editorCode: ADMIN,
       persistence: 'memory',
       providers: { stt: 'mock', mt: 'mock', tts: 'mock' },
       reporting: { email: false },
@@ -1725,6 +1726,66 @@ describe('Owner editor API', () => {
 
     host.sendJson({ type: 'end-session' });
     await host.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('lets the editor rotate its own code and rejects the old one immediately', async () => {
+    const { base } = await editorRelay();
+
+    const unauthorized = await postJson<{ error?: { code?: string } }>(
+      `${base}/api/admin/editor-code`,
+      { editorCode: 'NEW-EDITOR-1' },
+    );
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.body.error?.code).toBe('admin_required');
+
+    const bad = await postJson(
+      `${base}/api/admin/editor-code`,
+      { editorCode: 'ab' },
+      { 'X-Admin-Code': 'editor-secret' },
+    );
+    expect(bad.status).toBe(400);
+
+    const updated = await postJson<{ ok: boolean; editorCode: string; persistence: string }>(
+      `${base}/api/admin/editor-code`,
+      { editorCode: '  new-editor-456 ' },
+      { 'X-Admin-Code': 'editor-secret' },
+    );
+    expect(updated.status).toBe(200);
+    expect(updated.body).toEqual({
+      ok: true,
+      editorCode: 'NEW-EDITOR-456',
+      persistence: 'memory',
+    });
+
+    // Old editor code is rejected; the new one unlocks status and the speaker
+    // code is unchanged.
+    const oldStatus = await fetch(`${base}/api/admin/status`, { headers: { 'X-Admin-Code': ADMIN } });
+    expect(oldStatus.status).toBe(401);
+    expect(((await oldStatus.json()) as any).error.code).toBe('admin_auth_failed');
+
+    const oldRotate = await postJson(
+      `${base}/api/admin/access-code`,
+      { accessCode: 'SHOULD-NOT-APPLY' },
+      { 'X-Admin-Code': ADMIN },
+    );
+    expect(oldRotate.status).toBe(401);
+
+    const fresh = await fetch(`${base}/api/admin/status`, {
+      headers: { 'X-Admin-Code': 'new-editor-456' },
+    });
+    expect(fresh.status).toBe(200);
+    expect(await fresh.json()).toMatchObject({
+      accessCode: SPEAKER,
+      accessCodeRequired: true,
+      editorCode: 'NEW-EDITOR-456',
+    });
+
+    const speakerCreate = await postJson(
+      `${base}/api/sessions`,
+      { settings: { sourceLang: 'en', dialect: 'msa' } },
+      { 'X-Access-Code': SPEAKER },
+    );
+    expect(speakerCreate.status).toBe(201);
   });
 
   it('disables editor endpoints when ADMIN_CODE is not configured', async () => {

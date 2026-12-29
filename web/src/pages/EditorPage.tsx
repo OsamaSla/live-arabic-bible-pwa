@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ApiError,
   fetchEditorStatus,
+  updateEditorCode,
   updateSpeakerAccessCode,
   type EditorStatus,
 } from '../lib/api';
@@ -42,7 +43,7 @@ function editorErrorMessage(err: unknown): string {
       return 'تعذّر الاتصال بالخادم. تحقّق من اتصالك بالإنترنت ثم أعد المحاولة.';
     }
     if (err.code === 'secret_update_failed') {
-      return 'تعذّر حفظ الرمز الجديد في Secret Manager. لم يتغيّر رمز الدخول؛ حاول مرة أخرى.';
+      return 'تعذّر حفظ الرمز الجديد في Secret Manager. لم يتغيّر الرمز الحالي؛ حاول مرة أخرى.';
     }
     if (err.code === 'invalid_request') {
       return 'رمز الدخول غير صالح: استخدم من 6 إلى 64 حرفًا/رقمًا (يُسمح بـ - و _).';
@@ -62,8 +63,8 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 /**
  * Owner editor (/editor). Protected by the separate ADMIN_CODE; lets the
- * owner view relay status and rotate the speaker access code without a
- * redeploy (persisted to Secret Manager when configured).
+ * owner view relay status and rotate the speaker access code and the editor
+ * code without a redeploy (persisted to Secret Manager when configured).
  */
 export default function EditorPage() {
   const [adminCode, setAdminCode] = useState('');
@@ -71,11 +72,15 @@ export default function EditorPage() {
   const [checking, setChecking] = useState(true);
   const [status, setStatus] = useState<EditorStatus | null>(null);
   const [newCode, setNewCode] = useState('');
+  const [newEditorCode, setNewEditorCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+  const [editorNotice, setEditorNotice] = useState<string | null>(null);
+  const [editorCopied, setEditorCopied] = useState(false);
 
   const load = useCallback(async (code: string): Promise<boolean> => {
     setBusy(true);
@@ -166,6 +171,50 @@ export default function EditorPage() {
     }
   };
 
+  const persistEditor = async (candidate: string) => {
+    const clean = normalizeAccessCode(candidate);
+    if (!CODE_PATTERN.test(clean)) {
+      setEditorNotice(null);
+      setEditorError('رمز المحرر يجب أن يكون من 6 إلى 64 حرفًا/رقمًا (يُسمح بـ - و _).');
+      return;
+    }
+    const currentEditorCode = getEditorCode() ?? adminCode;
+    if (!currentEditorCode) {
+      setUnlocked(false);
+      return;
+    }
+    setBusy(true);
+    setEditorError(null);
+    setEditorNotice(null);
+    try {
+      const result = await updateEditorCode(currentEditorCode, clean);
+      setEditorCode(result.editorCode);
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              editorCode: result.editorCode,
+              persistence: result.persistence,
+            }
+          : prev,
+      );
+      setNewEditorCode('');
+      setEditorNotice('تم حفظ رمز المحرر الجديد. استخدم الرمز الجديد في الدخول القادم إلى لوحة التحكم.');
+    } catch (err) {
+      setEditorError(editorErrorMessage(err));
+      if (
+        err instanceof ApiError &&
+        (err.code === 'admin_auth_failed' || err.code === 'admin_required')
+      ) {
+        clearEditorCode();
+        setUnlocked(false);
+        setStatus(null);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copyCurrent = async () => {
     if (!status?.accessCode) return;
     try {
@@ -177,14 +226,28 @@ export default function EditorPage() {
     }
   };
 
+  const copyCurrentEditor = async () => {
+    if (!status?.editorCode) return;
+    try {
+      await navigator.clipboard.writeText(status.editorCode);
+      setEditorCopied(true);
+      window.setTimeout(() => setEditorCopied(false), 1600);
+    } catch {
+      // clipboard unavailable; user can select the text manually
+    }
+  };
+
   const logout = () => {
     clearEditorCode();
     setUnlocked(false);
     setStatus(null);
     setNewCode('');
+    setNewEditorCode('');
     setNotice(null);
     setError(null);
     setLoadError(null);
+    setEditorNotice(null);
+    setEditorError(null);
   };
 
   if (checking) {
@@ -361,6 +424,97 @@ export default function EditorPage() {
             <p className="field-hint">
               {persistenceIsSecret
                 ? 'يُحفظ الرمز الجديد في Secret Manager تلقائيًا ويستمر بعد إعادة التشغيل. المحاضرون الحاليون بحاجة إلى إدخال الرمز الجديد في المرة القادمة.'
+                : 'الحفظ مؤقت في ذاكرة الخادم فقط (لم يُضبط GCP_PROJECT_ID على الخادم).'}
+            </p>
+          </form>
+        </section>
+
+        <section className="card stack-md" aria-labelledby="editor-code-title">
+          <span className="eyebrow">
+            <IconShield size={15} />
+            أمان لوحة التحكم
+          </span>
+          <h2 id="editor-code-title" className="card-title">
+            رمز المحرر
+          </h2>
+          <p className="ended-reason">
+            رمز الدخول إلى لوحة التحكم هذه فقط. لا يؤثر تغييره على المحاضرين أو المستمعين، ويسري الرمز الجديد فورًا.
+          </p>
+
+          {status.editorCode ? (
+            <div className="editor-current-code">
+              <span className="field-label">الرمز الحالي</span>
+              <div className="editor-code-row">
+                <code className="editor-code-value" dir="ltr">
+                  {status.editorCode}
+                </code>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={copyCurrentEditor}>
+                  {editorCopied ? 'تم النسخ' : 'نسخ'}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <form
+            className="stack-md"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void persistEditor(newEditorCode);
+            }}
+            noValidate
+          >
+            <label className="field-label" htmlFor="new-editor-code">
+              تعيين رمز محرر جديد
+            </label>
+            <div className="editor-code-row">
+              <input
+                id="new-editor-code"
+                className="code-input"
+                dir="ltr"
+                inputMode="text"
+                autoCapitalize="characters"
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={64}
+                placeholder="رمز محرر جديد (6–64 حرفًا)"
+                value={newEditorCode}
+                disabled={busy}
+                onChange={(e) => {
+                  setNewEditorCode(e.target.value.toUpperCase());
+                  setEditorError(null);
+                  setEditorNotice(null);
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => {
+                  setNewEditorCode(generateCode(12));
+                  setEditorError(null);
+                  setEditorNotice(null);
+                }}
+              >
+                توليد تلقائي
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !newEditorCode.trim()}>
+                {busy ? 'جارٍ الحفظ…' : 'حفظ رمز المحرر'}
+              </button>
+            </div>
+            {editorError ? (
+              <p className="field-error" role="alert">
+                {editorError}
+              </p>
+            ) : null}
+            {editorNotice ? (
+              <p className="field-hint" role="status">
+                {editorNotice}
+              </p>
+            ) : null}
+            <p className="field-hint">
+              {persistenceIsSecret
+                ? 'يُحفظ الرمز الجديد في Secret Manager تلقائيًا ويستمر بعد إعادة التشغيل. ستحتاج إلى الرمز الجديد في الدخول القادم، ويمكن استرجاعه من السر assembly-admin-code.'
                 : 'الحفظ مؤقت في ذاكرة الخادم فقط (لم يُضبط GCP_PROJECT_ID على الخادم).'}
             </p>
           </form>

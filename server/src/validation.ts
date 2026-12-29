@@ -101,14 +101,22 @@ export const accessCodePayloadSchema = z
   })
   .strict();
 
+const runtimeCodeSchema = z
+  .string()
+  .trim()
+  .min(6)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/, 'use letters, digits, dash or underscore only');
+
 export const accessCodeUpdateSchema = z
   .object({
-    accessCode: z
-      .string()
-      .trim()
-      .min(6)
-      .max(64)
-      .regex(/^[A-Za-z0-9_-]+$/, 'use letters, digits, dash or underscore only'),
+    accessCode: runtimeCodeSchema,
+  })
+  .strict();
+
+export const editorCodeUpdateSchema = z
+  .object({
+    editorCode: runtimeCodeSchema,
   })
   .strict();
 

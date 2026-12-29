@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { persistAccessCodeToSecretManager } from '../src/admin/secretManager';
+import { persistCodeToSecretManager } from '../src/admin/secretManager';
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('persistAccessCodeToSecretManager', () => {
+describe('persistCodeToSecretManager', () => {
   it('reads the metadata token and adds a new secret version', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const mockFetch = vi.fn(async (input: any, init?: RequestInit) => {
@@ -24,7 +24,7 @@ describe('persistAccessCodeToSecretManager', () => {
     });
     vi.stubGlobal('fetch', mockFetch);
 
-    const name = await persistAccessCodeToSecretManager(
+    const name = await persistCodeToSecretManager(
       { projectId: 'proj-1', secretName: 'assembly-access-code', timeoutMs: 5000 },
       'NEW-CODE-1',
     );
@@ -56,9 +56,9 @@ describe('persistAccessCodeToSecretManager', () => {
       }),
     );
     await expect(
-      persistAccessCodeToSecretManager(
-        { projectId: 'proj-1', secretName: 'assembly-access-code', timeoutMs: 5000 },
-        'NEW-CODE-1',
+      persistCodeToSecretManager(
+        { projectId: 'proj-1', secretName: 'assembly-admin-code', timeoutMs: 5000 },
+        'NEW-EDITOR-1',
       ),
     ).rejects.toMatchObject({ name: 'ProviderHttpError', status: 403 });
   });
