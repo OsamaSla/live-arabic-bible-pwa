@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocketServer } from 'ws';
 import { DeepgramSttProvider } from '../src/providers/stt/deepgram';
 
 function tone(ms: number): Int16Array {
@@ -89,5 +90,43 @@ describe('DeepgramSttProvider.transcribeAudio', () => {
       name: 'ProviderHttpError',
       status: 429,
     });
+  });
+});
+
+describe('DeepgramSttProvider.openStream', () => {
+  it('uses the longer endpointing default and sends Nova-3 keyterms on the stream URL', async () => {
+    const wss = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    const address = wss.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const streamUrl = new Promise<URL>((resolve) => {
+      wss.once('connection', (socket, req) => {
+        resolve(new URL(req.url ?? '/', `http://127.0.0.1:${port}`));
+        socket.on('message', () => undefined);
+      });
+    });
+    try {
+      const provider = new DeepgramSttProvider({
+        apiKey: 'test-deepgram-key',
+        model: 'nova-3-general',
+        baseUrl: `http://127.0.0.1:${port}`,
+      });
+      const stream = await provider.openStream({
+        language: 'ar',
+        sampleRate: 16000,
+        keyterms: ['إبليس', 'الأمواج   المُزبدة'],
+        onFinal: () => undefined,
+        onError: () => undefined,
+      });
+      const url = await streamUrl;
+      expect(url.pathname).toBe('/v1/listen');
+      expect(url.searchParams.get('model')).toBe('nova-3-general');
+      expect(url.searchParams.get('language')).toBe('ar');
+      expect(url.searchParams.get('endpointing')).toBe('1400');
+      expect(url.searchParams.getAll('keyterm')).toEqual(['إبليس', 'الأمواج المُزبدة']);
+      await stream.end();
+    } finally {
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
   });
 });

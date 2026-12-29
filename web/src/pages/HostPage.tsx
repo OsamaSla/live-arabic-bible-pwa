@@ -1047,13 +1047,26 @@ export default function HostPage() {
         break;
       case 'stt-fallback':
         sttFallbackActiveRef.current = true;
-        wsRelayFallbackRef.current = true;
-        wsPcmStreamRef.current = true;
         pendingSttErrorRef.current = null;
         pendingChunkReasonRef.current = null;
         stopBrowserStt();
         clearPreview();
+        // The relay's 3 s watchdog can fire before browser Web Speech reports
+        // activity. Prefer complete-utterance REST segments (1.4 s pause /
+        // 15 s cap + glossary keyterms) over the relay's raw WS stream, which
+        // finalises on short pauses and splits Arabic phrases.
+        if (
+          !chunkSttRef.current &&
+          sttFallbackAvailableRef.current &&
+          ChunkSttFallback.isSupported() &&
+          captureRef.current &&
+          startChunkStt(ev.reason)
+        ) {
+          break;
+        }
         stopChunkStt();
+        wsRelayFallbackRef.current = true;
+        wsPcmStreamRef.current = true;
         setSegmentSttActive(false);
         setWsFallbackActive(true);
         setLastSttErrorCode(ev.reason);

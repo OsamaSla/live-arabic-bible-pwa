@@ -550,9 +550,16 @@ export class RoomManager {
     const provider = this.deps.fallbackStt;
     if (!provider || this.deps.providers.stt.name !== 'browser') return null;
     if (!room.pipeline) throw new Error('Translation pipeline is not ready yet.');
-    if (room.sttFallback?.isActive) {
-      this.deps.logger.debug('Host audio chunk ignored; relay STT is already active', { code });
-      return { text: '' };
+    const wasStreamingFallback = room.sttFallback?.isActive ?? false;
+    if (wasStreamingFallback) {
+      // The relay's watchdog started a streaming fallback before Web Speech
+      // produced activity. Once chunked segments arrive, shut that stream down
+      // so both paths never caption the same utterance.
+      await room.sttFallback!.stop();
+      this.deps.logger.info('Relay streaming fallback replaced by chunked STT', {
+        code,
+        provider: provider.name,
+      });
     }
     if (!room.chunkSttActive) {
       room.chunkSttActive = true;
@@ -567,19 +574,20 @@ export class RoomManager {
 
     const requestedLanguage =
       room.lastSttLanguage ?? (room.settings.sourceLang !== 'auto' ? room.settings.sourceLang : undefined);
+    // Deepgram Nova-3 can boost host glossary + detected session key terms
+    // (plain terms only) on both REST and streaming paths.
+    const keyterms = [
+      ...room.glossary.map((entry) => entry.term),
+      ...(room.sessionContext?.keyTerms ?? []),
+    ]
+      .map((term) => term.replace(/\s+/g, ' ').trim().slice(0, 60))
+      .filter(Boolean)
+      .slice(0, 40);
     let text = '';
     let language: string | undefined;
     if (provider.transcribeAudio) {
       // One complete utterance segment -> one STT request (no double
-      // endpointing, no dropped sentences, lower latency). Deepgram Nova-3 can
-      // boost host glossary + detected session key terms (plain terms only).
-      const keyterms = [
-        ...room.glossary.map((entry) => entry.term),
-        ...(room.sessionContext?.keyTerms ?? []),
-      ]
-        .map((term) => term.replace(/\s+/g, ' ').trim().slice(0, 60))
-        .filter(Boolean)
-        .slice(0, 40);
+      // endpointing, no dropped sentences, lower latency).
       const segment = await provider.transcribeAudio(pcm, {
         language: requestedLanguage ?? 'auto',
         sampleRate: AUDIO_IN_SAMPLE_RATE,
@@ -597,6 +605,7 @@ export class RoomManager {
       const stream = await provider.openStream({
         language: requestedLanguage ?? 'auto',
         sampleRate: AUDIO_IN_SAMPLE_RATE,
+        keyterms,
         onFinal: (segment) => {
           const part = segment.text.trim();
           if (part) parts.push(part);

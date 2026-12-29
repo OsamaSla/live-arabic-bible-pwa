@@ -24,7 +24,7 @@ describe('fallback STT provider selection', () => {
     const fallback = selectProviders(cfg).fallbackStt;
     expect(fallback?.name).toBe('deepgram');
     expect(cfg.DEEPGRAM_STT_MODEL).toBe('nova-3-general');
-    expect(cfg.DEEPGRAM_ENDPOINTING_MS).toBe(650);
+    expect(cfg.DEEPGRAM_ENDPOINTING_MS).toBe(1400);
   });
 
   it('respects explicit FALLBACK_STT_PROVIDER and mock mode', () => {

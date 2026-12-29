@@ -50,7 +50,7 @@ const envSchema = z.object({
   /** Nova-3 general supports Arabic + dialects and auto language detection; override for regional models. */
   DEEPGRAM_STT_MODEL: z.preprocess(emptyToUndefined, z.string().min(1).default('nova-3-general')),
   /** Streaming endpointing for Deepgram in ms (silence before finalising a segment). */
-  DEEPGRAM_ENDPOINTING_MS: z.coerce.number().int().min(100).max(5000).default(650),
+  DEEPGRAM_ENDPOINTING_MS: z.coerce.number().int().min(100).max(5000).default(1400),
 
   ELEVENLABS_API_KEY: optionalKey,
   ELEVENLABS_VOICE_ID: optionalStr,

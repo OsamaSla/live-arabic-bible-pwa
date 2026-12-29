@@ -41,6 +41,15 @@ interface DeepgramPreRecordedResponse {
   };
 }
 
+/** Nova-3 accepts up to 40 pre-recorded or streaming `keyterm` query parameters. */
+function appendKeyterms(url: URL, model: string, keyterms?: string[]): void {
+  if (!model.startsWith('nova-3')) return;
+  for (const term of (keyterms ?? []).slice(0, 40)) {
+    const clean = term.replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (clean) url.searchParams.append('keyterm', clean);
+  }
+}
+
 /**
  * Deepgram Nova STT: WebSocket streaming for the streaming fallback, plus
  * one-shot REST `POST /v1/listen` for complete utterance segments uploaded to
@@ -77,12 +86,7 @@ export class DeepgramSttProvider implements SttProvider {
     } else {
       url.searchParams.set('detect_language', 'true');
     }
-    if (this.cfg.model.startsWith('nova-3')) {
-      for (const term of (options.keyterms ?? []).slice(0, 40)) {
-        const clean = term.replace(/\s+/g, ' ').trim().slice(0, 60);
-        if (clean) url.searchParams.append('keyterm', clean);
-      }
-    }
+    appendKeyterms(url, this.cfg.model, options.keyterms);
 
     const wav = encodeWavPcm16(pcm, options.sampleRate);
     const res = await fetchWithTimeout(
@@ -125,7 +129,7 @@ export class DeepgramSttProvider implements SttProvider {
     url.searchParams.set('interim_results', 'true');
     url.searchParams.set('smart_format', 'true');
     url.searchParams.set('vad_events', 'true');
-    url.searchParams.set('endpointing', String(this.cfg.endpointingMs ?? 650));
+    url.searchParams.set('endpointing', String(this.cfg.endpointingMs ?? 1400));
     if (options.language && options.language !== 'auto') {
       url.searchParams.set('language', options.language);
     } else {
@@ -133,6 +137,7 @@ export class DeepgramSttProvider implements SttProvider {
       // multilingual model (`language=multi`) when the source language is auto.
       url.searchParams.set('language', 'multi');
     }
+    appendKeyterms(url, this.cfg.model, options.keyterms);
 
     const ws = new WebSocket(url, { headers: { Authorization: `Token ${this.cfg.apiKey}` } });
     let ended = false;

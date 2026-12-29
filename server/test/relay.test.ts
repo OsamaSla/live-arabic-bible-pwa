@@ -840,6 +840,40 @@ describe('Relay server STT fallback', () => {
     await host.waitFor((m) => m.type === 'room-ended');
   });
 
+  it('hands off from an active streaming fallback to chunked STT without dropping the chunk', async () => {
+    let reply = 'Streaming caption';
+    const { base, wsBase } = await startFallbackRelay(() => reply);
+    const created = await createSession(base);
+    const listener = connect(`${wsBase}/ws?room=${created.code}&role=listener&mode=captions_only`);
+    await listener.opened;
+    await listener.waitFor((m) => m.type === 'room-state');
+    const host = connect(`${wsBase}/ws?room=${created.code}&role=host&token=${created.hostToken}`);
+    await host.opened;
+    await host.waitFor((m) => m.type === 'room-state');
+
+    // Simulate the relay's 3 s watchdog activating the streaming fallback first.
+    host.sendJson({ type: 'browser-stt-error', code: 'network' });
+    expect(await host.waitFor((m) => m.type === 'stt-fallback')).toMatchObject({ reason: 'error' });
+
+    // The host then uploads a complete utterance segment: it must take over
+    // (previously the active streaming fallback made this return empty text).
+    reply = 'Chunked caption after handoff';
+    const res = await postJson<{ ok: boolean; text: string; language?: string }>(
+      `${base}/api/sessions/${created.code}/transcribe`,
+      chunkBody(),
+      { 'x-host-token': created.hostToken },
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, text: 'Chunked caption after handoff', language: 'en' });
+    const caption = await listener.waitFor(
+      (m) => m.type === 'caption' && m.source === 'Chunked caption after handoff',
+    );
+    expect(caption.source).toBe('Chunked caption after handoff');
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+
   it('keeps the Web Speech fast path when browser activity and transcripts arrive', async () => {
     const { base, wsBase, calls } = await startFallbackRelay(() => 'should not be used');
     const created = await createSession(base);

@@ -13,6 +13,8 @@ export interface SttStreamOptions {
   language: string;
   /** Always 16000 for the relay pipeline. */
   sampleRate: number;
+  /** Optional terms to boost recognition (Deepgram Nova-3 keyterm; ignored elsewhere). */
+  keyterms?: string[];
   onFinal: (segment: SttSegment) => void;
   onError: (error: Error) => void;
 }
