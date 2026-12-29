@@ -31,8 +31,8 @@ export interface WsRelayOptions {
   rooms: RoomManager;
   allowedOrigins: string[];
   maxPayloadBytes: number;
-  /** Shared app access code; when set, `?access=CODE` (or X-Access-Code header) is required. */
-  accessCode?: string;
+  /** Speaker access code getter; read per connection so editor updates apply immediately. */
+  getAccessCode?: () => string | undefined;
   logger: Logger;
 }
 
@@ -96,7 +96,7 @@ function writeHttpError(socket: Duplex, status: number, message: string): void {
  *            -> JSON: {type:'set-mode', mode} | {type:'leave'}
  */
 export function attachWebSocket(opts: WsRelayOptions): WsRelay {
-  const { server, rooms, allowedOrigins, maxPayloadBytes, accessCode, logger } = opts;
+  const { server, rooms, allowedOrigins, maxPayloadBytes, getAccessCode, logger } = opts;
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: maxPayloadBytes,
@@ -132,15 +132,6 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
     ws.on('error', (err) => logger.debug('WebSocket error', { message: toError(err).message }));
 
     const url = new URL(req.url ?? '/ws', 'http://localhost');
-    const rawAccessHeader = req.headers['x-access-code'];
-    const providedAccess =
-      url.searchParams.get('access') ?? (Array.isArray(rawAccessHeader) ? rawAccessHeader[0] : rawAccessHeader);
-    if (!accessCodeMatches(accessCode, providedAccess)) {
-      logger.warn('WebSocket rejected: access code missing or invalid');
-      reject(ws, WS_CLOSE.ACCESS_DENIED, 'access_code_invalid', 'A valid access code is required.');
-      return;
-    }
-
     const connId = randomUUID();
     sendJson(ws, { type: 'hello', protocolVersion: PROTOCOL_VERSION, connectionId: connId });
 
@@ -153,6 +144,18 @@ export function attachWebSocket(opts: WsRelayOptions): WsRelay {
     if (role !== 'host' && role !== 'listener') {
       reject(ws, WS_CLOSE.BAD_REQUEST, 'bad_role', 'Role must be host or listener.');
       return;
+    }
+    // The shared access code protects the speaker side only (session creation,
+    // host control, transcription); listeners join with the room code alone.
+    if (role === 'host') {
+      const rawAccessHeader = req.headers['x-access-code'];
+      const providedAccess =
+        url.searchParams.get('access') ?? (Array.isArray(rawAccessHeader) ? rawAccessHeader[0] : rawAccessHeader);
+      if (!accessCodeMatches(getAccessCode?.(), providedAccess)) {
+        logger.warn('WebSocket rejected: speaker access code missing or invalid');
+        reject(ws, WS_CLOSE.ACCESS_DENIED, 'access_code_invalid', 'A valid speaker access code is required.');
+        return;
+      }
     }
 
     // Per-socket token bucket: prevents flooding the relay with control frames.

@@ -121,14 +121,14 @@ export function AccessGate({ children }: { children: ReactNode }) {
         <section className="card ended-card stack-md" aria-labelledby="access-title">
           <span className="eyebrow">
             <IconShield size={15} />
-            دخول محمي
+            دخول المحاضر
           </span>
           <div>
             <LogoMark size={42} />
           </div>
-          <h1 id="access-title">رمز الدخول</h1>
+          <h1 id="access-title">رمز دخول المحاضر</h1>
           <p className="ended-reason">
-            هذا التطبيق محمي برمز دخول لحماية خدمة التعرّف على الصوت. أدخل الرمز الذي حصلت عليه للمتابعة.
+            هذه المساحة مخصّصة للمحاضر ومحمية برمز دخول لحماية خدمة التعرّف على الصوت. المستمعون لا يحتاجون إلى هذا الرمز.
           </p>
           <form className="stack-md" onSubmit={submit} noValidate>
             <label className="field-label" htmlFor="access-code">

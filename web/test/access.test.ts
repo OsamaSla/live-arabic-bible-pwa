@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearAccessCode,
+  clearEditorCode,
   getAccessCode,
+  getEditorCode,
   normalizeAccessCode,
   setAccessCode,
+  setEditorCode,
 } from '../src/lib/access';
 import { relayWsUrl } from '../src/lib/api';
 
 afterEach(() => {
   clearAccessCode();
+  clearEditorCode();
 });
 
 describe('access code storage', () => {
@@ -21,9 +25,13 @@ describe('access code storage', () => {
     expect(getAccessCode()).toBeNull();
   });
 
-  it('adds the stored access code to relay WebSocket URLs', () => {
+  it('adds the stored access code to host relay WebSocket URLs only', () => {
     setAccessCode('open-sesame');
-    const url = new URL(
+    const hostUrl = new URL(relayWsUrl({ room: 'ABC234', role: 'host', token: 't' }));
+    expect(hostUrl.searchParams.get('access')).toBe('OPEN-SESAME');
+    expect(hostUrl.searchParams.get('room')).toBe('ABC234');
+
+    const listenerUrl = new URL(
       relayWsUrl({
         room: 'ABC234',
         role: 'listener',
@@ -32,12 +40,21 @@ describe('access code storage', () => {
         dialect: 'msa',
       }),
     );
-    expect(url.searchParams.get('access')).toBe('OPEN-SESAME');
-    expect(url.searchParams.get('room')).toBe('ABC234');
+    expect(listenerUrl.searchParams.has('access')).toBe(false);
 
     const explicit = new URL(
       relayWsUrl({ room: 'ABC234', role: 'host', token: 't', access: 'other-code' }),
     );
     expect(explicit.searchParams.get('access')).toBe('other-code');
+  });
+
+  it('keeps the editor code separate from the speaker code', () => {
+    setAccessCode('speaker-code');
+    setEditorCode(' editor-secret ');
+    expect(getAccessCode()).toBe('SPEAKER-CODE');
+    expect(getEditorCode()).toBe('EDITOR-SECRET');
+    clearEditorCode();
+    expect(getEditorCode()).toBeNull();
+    expect(getAccessCode()).toBe('SPEAKER-CODE');
   });
 });

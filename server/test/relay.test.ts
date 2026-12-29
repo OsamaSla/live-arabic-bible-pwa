@@ -1520,7 +1520,7 @@ describe('App access code gate', () => {
     expect(invalid.status).toBe(400);
   });
 
-  it('requires the code for session creation, lookup, transcription and reports', async () => {
+  it('requires the code for session creation, transcription and reports (lookup stays public)', async () => {
     const { base } = await lockedRelay();
 
     const missing = await postJson(`${base}/api/sessions`, {
@@ -1546,8 +1546,8 @@ describe('App access code gate', () => {
     const code = created.body.code;
     const token = created.body.hostToken;
 
-    expect((await fetch(`${base}/api/sessions/${code}`)).status).toBe(401);
-    const info = await fetch(`${base}/api/sessions/${code}`, { headers: { 'X-Access-Code': ACCESS } });
+    // Room lookup stays public so listeners never need the speaker code.
+    const info = await fetch(`${base}/api/sessions/${code}`);
     expect(info.status).toBe(200);
 
     const chunk = { audio: { encoding: 'pcm_s16le', sampleRate: 16000, base64: 'AAAA' } };
@@ -1580,7 +1580,7 @@ describe('App access code gate', () => {
     expect(reportWithAccess.status).toBe(503);
   });
 
-  it('rejects WebSocket host and listener joins without the code', async () => {
+  it('gates host sockets but lets listeners join with the room code alone', async () => {
     const { base, wsBase } = await lockedRelay();
     const created = await postJson<CreateSessionResponse>(
       `${base}/api/sessions`,
@@ -1590,10 +1590,15 @@ describe('App access code gate', () => {
     expect(created.status).toBe(201);
     const room = created.body.code;
 
-    const listenerDenied = connect(`${wsBase}/ws?room=${room}&role=listener&mode=captions_only`);
-    const deniedErr = await listenerDenied.waitFor((m) => m.type === 'error');
-    expect(deniedErr.code).toBe('access_code_invalid');
-    expect(await listenerDenied.waitClose()).toMatchObject({ code: 4006 });
+    // Listeners never need the speaker code (with or without an extra access param).
+    const listener = connect(`${wsBase}/ws?room=${room}&role=listener&mode=captions_only`);
+    await listener.opened;
+    expect(await listener.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
+
+    const hostMissing = connect(`${wsBase}/ws?room=${room}&role=host&token=${created.body.hostToken}`);
+    const missingErr = await hostMissing.waitFor((m) => m.type === 'error');
+    expect(missingErr.code).toBe('access_code_invalid');
+    expect(await hostMissing.waitClose()).toMatchObject({ code: 4006 });
 
     const hostDenied = connect(
       `${wsBase}/ws?room=${room}&role=host&token=${created.body.hostToken}&access=WRONG`,
@@ -1608,12 +1613,6 @@ describe('App access code gate', () => {
     await host.opened;
     expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
 
-    const listener = connect(
-      `${wsBase}/ws?room=${room}&role=listener&mode=captions_only&access=${ACCESS}`,
-    );
-    await listener.opened;
-    expect(await listener.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
-
     host.sendJson({ type: 'end-session' });
     await host.waitFor((m) => m.type === 'room-ended');
   });
@@ -1624,5 +1623,114 @@ describe('App access code gate', () => {
     expect(config.accessCodeRequired).toBe(false);
     const verify = await postJson<{ ok: boolean }>(`${base}/api/access/verify`, { code: 'anything' });
     expect(verify.status).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Owner editor API (admin code + live speaker-code rotation)
+// ---------------------------------------------------------------------------
+
+describe('Owner editor API', () => {
+  const SPEAKER = 'OPEN-SESAME';
+  const ADMIN = 'EDITOR-SECRET';
+
+  async function editorRelay(overrides: Record<string, string> = {}) {
+    return startRelay({ ACCESS_CODE: SPEAKER, ADMIN_CODE: ADMIN, ...overrides });
+  }
+
+  it('requires the admin code and rotates the speaker code immediately', async () => {
+    const { base, wsBase } = await editorRelay();
+
+    const missing = await fetch(`${base}/api/admin/status`);
+    expect(missing.status).toBe(401);
+    expect(((await missing.json()) as any).error.code).toBe('admin_required');
+
+    const wrong = await fetch(`${base}/api/admin/status`, { headers: { 'X-Admin-Code': 'WRONG' } });
+    expect(wrong.status).toBe(401);
+    expect(((await wrong.json()) as any).error.code).toBe('admin_auth_failed');
+
+    const status = await fetch(`${base}/api/admin/status`, { headers: { 'X-Admin-Code': ADMIN } });
+    expect(status.status).toBe(200);
+    expect(await status.json()).toMatchObject({
+      ok: true,
+      accessCode: SPEAKER,
+      accessCodeRequired: true,
+      persistence: 'memory',
+      providers: { stt: 'mock', mt: 'mock', tts: 'mock' },
+      reporting: { email: false },
+      activeRooms: 0,
+    });
+
+    const bad = await postJson(
+      `${base}/api/admin/access-code`,
+      { accessCode: 'ab' },
+      { 'X-Admin-Code': ADMIN },
+    );
+    expect(bad.status).toBe(400);
+
+    const unauthorized = await postJson(`${base}/api/admin/access-code`, {
+      accessCode: 'NEW-CODE-123',
+    });
+    expect(unauthorized.status).toBe(401);
+
+    const updated = await postJson<{ ok: boolean; accessCode: string; persistence: string }>(
+      `${base}/api/admin/access-code`,
+      { accessCode: '  new-code-123 ' },
+      { 'X-Admin-Code': 'editor-secret' },
+    );
+    expect(updated.status).toBe(200);
+    expect(updated.body).toEqual({
+      ok: true,
+      accessCode: 'NEW-CODE-123',
+      accessCodeRequired: true,
+      persistence: 'memory',
+    });
+
+    // Old speaker code is rejected; the new one creates sessions and opens host sockets.
+    const oldCreate = await postJson(
+      `${base}/api/sessions`,
+      { settings: { sourceLang: 'en', dialect: 'msa' } },
+      { 'X-Access-Code': SPEAKER },
+    );
+    expect(oldCreate.status).toBe(401);
+
+    const created = await postJson<CreateSessionResponse>(
+      `${base}/api/sessions`,
+      { settings: { sourceLang: 'en', dialect: 'msa' } },
+      { 'X-Access-Code': 'NEW-CODE-123' },
+    );
+    expect(created.status).toBe(201);
+    const room = created.body.code;
+
+    // Listeners still join with the room code alone.
+    const listener = connect(`${wsBase}/ws?room=${room}&role=listener&mode=captions_only`);
+    await listener.opened;
+    expect(await listener.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
+
+    const hostOld = connect(
+      `${wsBase}/ws?room=${room}&role=host&token=${created.body.hostToken}&access=${SPEAKER}`,
+    );
+    expect((await hostOld.waitFor((m) => m.type === 'error')).code).toBe('access_code_invalid');
+    expect(await hostOld.waitClose()).toMatchObject({ code: 4006 });
+
+    const host = connect(
+      `${wsBase}/ws?room=${room}&role=host&token=${created.body.hostToken}&access=NEW-CODE-123`,
+    );
+    await host.opened;
+    expect(await host.waitFor((m) => m.type === 'room-state')).toMatchObject({ code: room });
+
+    // Editor status shows the updated code.
+    const fresh = await fetch(`${base}/api/admin/status`, { headers: { 'X-Admin-Code': ADMIN } });
+    expect(await fresh.json()).toMatchObject({ accessCode: 'NEW-CODE-123' });
+
+    host.sendJson({ type: 'end-session' });
+    await host.waitFor((m) => m.type === 'room-ended');
+  });
+
+  it('disables editor endpoints when ADMIN_CODE is not configured', async () => {
+    const { base } = await startRelay({ ACCESS_CODE: SPEAKER });
+    const status = await fetch(`${base}/api/admin/status`, { headers: { 'X-Admin-Code': ADMIN } });
+    expect(status.status).toBe(503);
+    expect(((await status.json()) as any).error.code).toBe('admin_disabled');
   });
 });

@@ -101,6 +101,17 @@ export const accessCodePayloadSchema = z
   })
   .strict();
 
+export const accessCodeUpdateSchema = z
+  .object({
+    accessCode: z
+      .string()
+      .trim()
+      .min(6)
+      .max(64)
+      .regex(/^[A-Za-z0-9_-]+$/, 'use letters, digits, dash or underscore only'),
+  })
+  .strict();
+
 export const transcribeChunkSchema = z
   .object({
     audio: z

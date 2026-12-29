@@ -3097,3 +3097,75 @@ strong {
   white-space: nowrap;
   font-variant-numeric: lining-nums tabular-nums;
 }
+
+/* Owner editor (/editor) */
+.editor-page {
+  padding-block: 24px 48px;
+}
+
+.editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.editor-current-code {
+  display: grid;
+  gap: 8px;
+}
+
+.editor-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.editor-code-row .code-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.editor-code-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--teal-border);
+  border-radius: var(--radius-sm);
+  background: var(--teal-bg);
+  color: var(--teal-soft);
+  font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-align: center;
+  user-select: all;
+}
+
+.editor-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.editor-status-grid > div {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.editor-status-grid dt {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin-bottom: 4px;
+}
+
+.editor-status-grid dd {
+  margin: 0;
+  color: var(--text);
+  font-weight: 600;
+}

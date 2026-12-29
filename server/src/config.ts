@@ -60,12 +60,20 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: optionalStr,
 
   /**
-   * Shared code required to use the app (create/read sessions, transcribe,
-   * report, and WebSocket join). Unset = open relay (local dev/tests).
+   * Speaker access code required to create sessions, join as host, transcribe,
+   * and email reports. Listeners join with the room code alone. Unset = open
+   * relay (local dev/tests).
    */
   ACCESS_CODE: optionalStr,
   /** Max access-code verification attempts per IP per minute. */
   ACCESS_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(30),
+
+  /** Owner/editor code for /api/admin/* (editing the speaker code). Unset disables the editor API. */
+  ADMIN_CODE: optionalStr,
+  ADMIN_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(20),
+  /** GCP project + secret name used to persist runtime-edited access codes; unset = memory only. */
+  GCP_PROJECT_ID: optionalStr,
+  ACCESS_CODE_SECRET_NAME: z.preprocess(emptyToUndefined, z.string().min(1).max(255).default('assembly-access-code')),
 
   /** Edge TTS voice name (optional, used when TTS_PROVIDER=edge). */
   EDGE_VOICE_NAME: optionalStr,

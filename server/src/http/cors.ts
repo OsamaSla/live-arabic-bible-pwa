@@ -20,7 +20,10 @@ export function applyCors(req: IncomingMessage, res: ServerResponse, allowed: st
   const allowAny = allowed.some((item) => normalizeOrigin(item) === '*');
   res.setHeader('Access-Control-Allow-Origin', allowAny ? '*' : origin);
   res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Access-Code, X-Host-Token');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Authorization, Content-Type, X-Access-Code, X-Admin-Code, X-Host-Token',
+  );
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Max-Age', '600');
 }

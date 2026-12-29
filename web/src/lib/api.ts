@@ -78,6 +78,45 @@ export function verifyAccessCode(code: string): Promise<{ ok: boolean }> {
   });
 }
 
+export interface EditorStatus {
+  ok: true;
+  accessCode: string | null;
+  accessCodeRequired: boolean;
+  persistence: 'secret-manager' | 'memory';
+  providers: { stt: string; mt: string; tts: string };
+  demoMode: boolean;
+  reporting: { email: boolean };
+  limits: { maxListenersPerRoom: number; roomTtlMinutes: number };
+  activeRooms: number;
+  protocolVersion: number;
+}
+
+export interface EditorAccessCodeResult {
+  ok: true;
+  accessCode: string;
+  accessCodeRequired: boolean;
+  persistence: 'secret-manager' | 'memory';
+}
+
+/** Owner editor: reads status + current speaker code using the editor (admin) code. */
+export function fetchEditorStatus(adminCode: string): Promise<EditorStatus> {
+  return request<EditorStatus>('/api/admin/status', {
+    headers: { 'X-Admin-Code': adminCode },
+  });
+}
+
+/** Owner editor: replaces the speaker access code (persisted to Secret Manager in production). */
+export function updateSpeakerAccessCode(
+  adminCode: string,
+  accessCode: string,
+): Promise<EditorAccessCodeResult> {
+  return request<EditorAccessCodeResult>('/api/admin/access-code', {
+    method: 'POST',
+    body: JSON.stringify({ accessCode }),
+    headers: { 'X-Admin-Code': adminCode },
+  });
+}
+
 export function fetchPublicConfig(signal?: AbortSignal): Promise<PublicConfig> {
   return request<PublicConfig>('/api/config', signal ? { signal } : {});
 }
@@ -151,7 +190,11 @@ export function relayWsUrl(target: WsTarget): string {
   if (target.mode) url.searchParams.set('mode', target.mode);
   if (target.lang) url.searchParams.set('lang', target.lang);
   if (target.dialect) url.searchParams.set('dialect', target.dialect);
-  const access = target.access ?? getAccessCode();
-  if (access) url.searchParams.set('access', access);
+  // The speaker access code applies to host sockets only; listeners connect
+  // with the room code alone.
+  if (target.role === 'host') {
+    const access = target.access ?? getAccessCode();
+    if (access) url.searchParams.set('access', access);
+  }
   return url.toString();
 }

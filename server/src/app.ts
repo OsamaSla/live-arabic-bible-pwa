@@ -18,6 +18,7 @@ import { RoomCapacityError, RoomManager } from './rooms/RoomManager';
 import { attachWebSocket, type WsRelay } from './transport/wsRelay';
 import {
   accessCodePayloadSchema,
+  accessCodeUpdateSchema,
   createSessionSchema,
   firstIssue,
   sessionReportSchema,
@@ -26,8 +27,9 @@ import {
 import { applyCors, isOriginAllowed } from './http/cors';
 import { clientIp, HttpError, readJsonBody } from './http/body';
 import { FixedWindowRateLimiter } from './http/rateLimit';
-import { accessCodeMatches } from './auth/accessCode';
+import { accessCodeMatches, normalizeAccessCode } from './auth/accessCode';
 import { createFirebaseVerifier, type FirebaseVerifier } from './auth/firebase';
+import { persistAccessCodeToSecretManager } from './admin/secretManager';
 import {
   EmailSendError,
   maskEmail,
@@ -89,6 +91,9 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
   const reportLimiter = new FixedWindowRateLimiter(config.REPORT_RATE_LIMIT_PER_MINUTE);
   const transcribeLimiter = new FixedWindowRateLimiter(120);
   const accessLimiter = new FixedWindowRateLimiter(config.ACCESS_RATE_LIMIT_PER_MINUTE);
+  const adminLimiter = new FixedWindowRateLimiter(config.ADMIN_RATE_LIMIT_PER_MINUTE);
+  /** Mutable so the owner editor can rotate the speaker code without a redeploy. */
+  let currentAccessCode: string | undefined = config.ACCESS_CODE;
   const accessGate = Boolean(config.ACCESS_CODE);
   const reportingEnabled = Boolean(config.RESEND_API_KEY && config.REPORT_TO_EMAIL);
   const startedAt = Date.now();
@@ -108,16 +113,37 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     sttFallback: providers.stt.name === 'browser' && providers.fallbackStt !== null,
   };
 
-  /** Enforces the shared app access code when ACCESS_CODE is configured. */
+  /** Live public config (accessCodeRequired reflects editor changes). */
+  const currentPublicConfig = (): PublicConfig => ({
+    ...publicConfig,
+    accessCodeRequired: Boolean(currentAccessCode),
+  });
+
+  /** Enforces the speaker access code on host-side endpoints. */
   const requireAccessCode = (req: IncomingMessage): void => {
-    if (!accessGate) return;
+    if (!currentAccessCode) return;
     const raw = req.headers['x-access-code'];
     const provided = Array.isArray(raw) ? raw[0] : raw;
     if (!provided || !provided.trim()) {
-      throw new HttpError(401, 'access_code_required', 'An access code is required to use this app.');
+      throw new HttpError(401, 'access_code_required', 'A speaker access code is required.');
     }
-    if (!accessCodeMatches(config.ACCESS_CODE, provided)) {
-      throw new HttpError(401, 'access_code_invalid', 'The access code is invalid.');
+    if (!accessCodeMatches(currentAccessCode, provided)) {
+      throw new HttpError(401, 'access_code_invalid', 'The speaker access code is invalid.');
+    }
+  };
+
+  /** Enforces the separate owner/editor code on /api/admin/* endpoints. */
+  const requireAdmin = (req: IncomingMessage): void => {
+    if (!config.ADMIN_CODE) {
+      throw new HttpError(503, 'admin_disabled', 'Editor access is not configured on this server.');
+    }
+    const raw = req.headers['x-admin-code'];
+    const provided = Array.isArray(raw) ? raw[0] : raw;
+    if (!provided || !provided.trim()) {
+      throw new HttpError(401, 'admin_required', 'An editor code is required.');
+    }
+    if (!accessCodeMatches(config.ADMIN_CODE, provided)) {
+      throw new HttpError(401, 'admin_auth_failed', 'The editor code is invalid.');
     }
   };
 
@@ -148,12 +174,77 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     }
 
     if (method === 'GET' && pathname === '/api/config') {
-      sendJson(res, 200, publicConfig);
+      sendJson(res, 200, currentPublicConfig());
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/status') {
+      if (!adminLimiter.consume(clientIp(req))) {
+        throw new HttpError(429, 'rate_limited', 'Too many attempts. Try again in a minute.');
+      }
+      requireAdmin(req);
+      sendJson(res, 200, {
+        ok: true,
+        accessCode: currentAccessCode ?? null,
+        accessCodeRequired: Boolean(currentAccessCode),
+        persistence: config.GCP_PROJECT_ID ? 'secret-manager' : 'memory',
+        providers: publicConfig.providers,
+        demoMode: providers.demoMode,
+        reporting: publicConfig.reporting,
+        limits: publicConfig.limits,
+        activeRooms: rooms.activeRoomCount(),
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/access-code') {
+      if (!adminLimiter.consume(clientIp(req))) {
+        throw new HttpError(429, 'rate_limited', 'Too many attempts. Try again in a minute.');
+      }
+      requireAdmin(req);
+      const rawBody = await readJsonBody(req, 2048);
+      const parsed = accessCodeUpdateSchema.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new HttpError(400, 'invalid_request', `Invalid access code (${firstIssue(parsed.error)}).`);
+      }
+      const nextCode = normalizeAccessCode(parsed.data.accessCode);
+      let persisted = false;
+      if (config.GCP_PROJECT_ID) {
+        try {
+          await persistAccessCodeToSecretManager(
+            {
+              projectId: config.GCP_PROJECT_ID,
+              secretName: config.ACCESS_CODE_SECRET_NAME,
+              timeoutMs: config.PROVIDER_TIMEOUT_MS,
+            },
+            nextCode,
+          );
+          persisted = true;
+        } catch (err) {
+          logger.warn('Speaker access code secret update failed', {
+            message: toError(err).message.slice(0, 200),
+          });
+          throw new HttpError(
+            502,
+            'secret_update_failed',
+            'Could not save the new speaker access code. Try again later.',
+          );
+        }
+      }
+      currentAccessCode = nextCode;
+      logger.info('Editor updated speaker access code', { persisted });
+      sendJson(res, 200, {
+        ok: true,
+        accessCode: nextCode,
+        accessCodeRequired: true,
+        persistence: persisted ? 'secret-manager' : 'memory',
+      });
       return;
     }
 
     if (method === 'POST' && pathname === '/api/access/verify') {
-      if (!accessGate) {
+      if (!currentAccessCode) {
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -165,7 +256,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
       if (!parsed.success) {
         throw new HttpError(400, 'invalid_request', `Invalid access code payload (${firstIssue(parsed.error)}).`);
       }
-      if (!accessCodeMatches(config.ACCESS_CODE, parsed.data.code)) {
+      if (!accessCodeMatches(currentAccessCode, parsed.data.code)) {
         throw new HttpError(401, 'access_code_invalid', 'The access code is invalid.');
       }
       sendJson(res, 200, { ok: true });
@@ -229,7 +320,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
 
     const sessionMatch = /^\/api\/sessions\/([A-Za-z0-9]{1,12})$/.exec(pathname);
     if (method === 'GET' && sessionMatch) {
-      requireAccessCode(req);
+      // Public: listeners look up a room before joining and never need the speaker code.
       const code = normalizeRoomCode(sessionMatch[1] ?? '');
       if (!code) throw new HttpError(400, 'bad_room_code', 'Invalid room code.');
       const info = rooms.getSessionInfo(code);
@@ -426,7 +517,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
     rooms,
     allowedOrigins: config.allowedOrigins,
     maxPayloadBytes: config.MAX_WS_PAYLOAD_BYTES,
-    accessCode: config.ACCESS_CODE,
+    getAccessCode: () => currentAccessCode,
     logger,
   });
 
@@ -453,6 +544,7 @@ export function createRelay(config: Config, opts: { logger?: Logger } = {}): Rel
             providers: { stt: providers.stt.name, mt: providers.mt.name, tts: providers.tts.name },
             authRequired: verifier !== null,
             accessCodeRequired: accessGate,
+            editorEnabled: Boolean(config.ADMIN_CODE),
           });
           if (providers.demoMode) {
             logger.warn('DEMO MODE: at least one pipeline stage uses the mock provider (no API keys needed).');

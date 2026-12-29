@@ -7,6 +7,7 @@ import { AccessGate } from './components/AccessGate';
 // flows load their chunks (and Firebase, lazily) only when opened.
 const HostPage = lazy(() => import('./pages/HostPage'));
 const JoinPage = lazy(() => import('./pages/JoinPage'));
+const EditorPage = lazy(() => import('./pages/EditorPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 
 function RouteFallback() {
@@ -66,16 +67,24 @@ export default function App() {
   return (
     <AppErrorBoundary>
       <BrowserRouter basename={basename}>
-        <AccessGate>
-          <Suspense fallback={<RouteFallback />}>
-            <Routes>
-              <Route path="/" element={<LandingPage />} />
-              <Route path="/host" element={<HostPage />} />
-              <Route path="/join" element={<JoinPage />} />
-              <Route path="*" element={<NotFoundPage />} />
-            </Routes>
-          </Suspense>
-        </AccessGate>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            {/* Speaker-only access gate: listeners join with the room code alone. */}
+            <Route
+              path="/host"
+              element={
+                <AccessGate>
+                  <HostPage />
+                </AccessGate>
+              }
+            />
+            <Route path="/join" element={<JoinPage />} />
+            {/* Owner control panel: uses its own editor (admin) code. */}
+            <Route path="/editor" element={<EditorPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AppErrorBoundary>
   );
